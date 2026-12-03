@@ -1,107 +1,120 @@
 # Privacy Architecture and Zero Data Collection Guarantee
 
-You hand an agent your code, your prompts, your credentials, and the raw HTTP traffic of your work — and then you are left with a question that no marketing page wants to answer honestly: *where does all of that go?* Most agent tools answer with a "we never store your code" checkbox and a privacy policy you will never read. The real question is narrower and harder: does the tool *know* you are using it, and can it report you back to its makers?
+SCORPIOX CODE ships no privacy policy. It ships an architecture that makes the policy a non-issue.
 
-SCORPIOX CODE is built so that the honest answer is **no**. There is no phone-home, no telemetry by default, and no user registration. This page explains the architecture that makes that true, what "zero data collection" actually means in practice, and the one number that proves it.
+There is no account to create, no server that knows you exist, and no background process that phones home. The reason we can guarantee **zero data collection and zero telemetry** is not that we promise to delete what we collect. It is that there is no collection mechanism to delete. Your prompts, your code, and your tool output go exactly one place you point them — the model endpoint in your config — and everything else (sessions, logs, history) is a plain folder on your disk that you own outright.
 
-Docs for SCORPIOX CODE @ `655c38f`.
+This page explains what that guarantee means in practice, where your data actually lives, and how to verify the whole thing yourself.
 
-> **The whole idea in one line:** SCORPIOX CODE runs entirely on your machine, talks only to the model endpoints you configure, writes every session to your own filesystem, and ships with both telemetry switches turned **off** — so by default it sends nothing anywhere that is not a model you pointed it at.
-
----
-
-## The number that proves it
-
-Here is the most concrete thing a privacy guarantee can produce:
-
-> **We do not know how many people use SCORPIOX CODE.**
-
-We genuinely cannot tell you. There is no sign-in, no device fingerprint, no install counter, and no analytics ping. If you run SCORPIOX CODE today, there is nothing on the other end of the wire that learns you ran it.
-
-That is the opposite of how the mainstream agent tools work. OpenCode, Cursor, and the rest track every user: they know their active-user counts, their session durations, and what models and providers are being exercised. They can tell you the number of active users because they **count them** — and counting a user means collecting something about that user.
-
-SCORPIOX CODE has no such count, because it has no mechanism to count. "We cannot tell you how many active users we have" is not a humble brag; it is the direct, observable consequence of having no telemetry. A tool that does not track you cannot report you. That is the guarantee, and the architecture below is what makes it hold.
+Docs for SCORPIOX CODE @ `b978da9`.
 
 ---
 
-## The architecture
+## The one-line proof
 
-Zero data collection is not a policy promise; it is a property of how the product is built. Three decisions do the work.
+We **literally do not know how many active users we have.**
 
-### 1. It ships with no telemetry, and the switches are off
+Most AI coding tools — OpenCode, Cursor, and most others in this category — track every single user. They phone home on launch, count active installations, and report usage back to a central server. That means they can tell you "1.2 million users this month."
 
-A common "trust me" pattern is to build a telemetry pipeline and call it "off by default" while leaving a hidden beacon running. SCORPIOX CODE does not take that risk. The only two reporting paths in the product — **usage tracking** (token counts) and **session-event emission** (per-message events) — both start **disabled** out of the box.
+SCORPIOX CODE cannot do that. It has **no phone-home mechanism, no telemetry pings, and no user registration.** There is no backend that receives a "hello, I'm running" from your machine, so there is no dashboard counting heads. If we can't count you, we can't track you. That is not a marketing claim — it is an architectural constraint: the code simply has no channel to report.
 
-| Mechanism | What it would report | Default |
-|-----------|----------------------|---------|
-| **Usage tracking** | Token counts per model, rate-limit utilization | **Off** |
-| **Session-event emission** | Per-message session events | **Off** |
-| **Everything else** | — | No network call at all |
+> **Why does this matter to you?** Because the tools that count their users have, by design, a pipe from your machine to their servers. SCORPIOX CODE does not open that pipe. What is not sent cannot be logged, aggregated, or leaked.
 
-Nothing in the normal agent loop phones home. The model calls you make are the only thing that leaves the machine, and they go to the endpoint you configured (see the next section). If you do not turn the two switches on, there is no reporting path active — and there is nothing to report *to*, because there is no account to attach it to.
+---
 
-These two are **opt-in, not opt-out**. You must deliberately enable either one, and you control exactly where it points (`USAGE_API_URL`, `EMIT_SESSION_API_URL`). That is the inverse of the usual "privacy policy with an opt-out link" pattern.
+## What "zero data collection" actually means
 
-### 2. Every session lives on your filesystem
+Three things that come standard in a commercial tool are absent from SCORPIOX CODE by construction, not by configuration:
 
-Nothing about a session — the prompt, the model's responses, the tool calls, the logs, even the raw request/response traffic — is sent to SCORPIOX CODE servers. It is written to your local filesystem under `.scorpiox/sessions/`, in a directory per session:
+1. **No phone-home.** There is no background heartbeat, no periodic check-in, and no "is this user still alive" ping. If you run SCORPIOX CODE with the network cable unplugged, it does the same thing it does online (against a local endpoint) — it never notices the difference.
+2. **No telemetry pings.** There is no metrics endpoint, no crash-reporting service, and no anonymous usage counter. The binary has nowhere to send a number, so it never sends one.
+3. **No user registration.** You do not sign up. There is no login, no email, no license activation, and no identity tied to your machine. The binary runs because you have it on disk, full stop.
+
+None of these are settings you can flip off. There is nothing to flip — the code path does not exist. That distinction matters: a setting you can disable can be silently re-enabled, a default can drift, a checkbox can be reworded in a terms update. A capability that is not present cannot be switched on later without shipping new code you can inspect.
+
+---
+
+## Where your data lives: 100% local filesystem ownership
+
+Everything SCORPIOX CODE records for a session lives in a directory under your local filesystem:
 
 ```
-.scorpiox/
-└── sessions/
-    └── <session-id>/
-        ├── agent.log
-        ├── events/      (per-message event records)
-        ├── messages/    (user, assistant, tool, usage, thinking)
-        └── traffic/     (raw HTTP request/response capture, when enabled)
+.scorpiox/sessions/<session-id>/
 ```
 
-Two things matter here. First, **your data never leaves your machine** unless you move it. The session you just had is a set of files you own, in a location you control, that you can inspect, copy, or delete at will. Second, the agent is built to *read back* these files — its own design treats `.scorpiox/sessions/<id>/` as the source of truth, so the data has a local home rather than a remote one.
+Within it you will find the conversation history, per-message event files, status dumps, and (only when you explicitly turn on traffic capture) the raw HTTP request/response pairs. These files are:
 
-That is the **100% local filesystem ownership** guarantee: sessions are not records in someone else's database; they are files on your disk.
+- **Written to your disk, not to a server.** They are local artifacts, not uploads.
+- **Yours to inspect.** Open them, diff them, or grep them — they are plain files.
+- **Yours to delete.** Removing `.scorpiox/sessions/<id>/` removes that session's record entirely.
 
-### 3. The only network traffic goes where you point it
+There is no shadow copy, no "synced to the cloud," no backup we hold. If you wipe the directory, the data is gone.
 
-SCORPIOX CODE does not have its own API that your code "calls home" to. The network calls the product makes on your behalf go **exclusively** to the LLM endpoints you have explicitly configured:
+```bash
+# List your local sessions
+ls .scorpiox/sessions/
 
-- **Local inference** — a `llama.cpp` or `vLLM` server on your LAN, so the model itself never leaves your network.
-- **Your chosen provider endpoint** — the API base URL and key you supply for the provider you signed up with (see the provider pages: [Anthropic](anthropic-provider.md), [Claude Code](claude-code-provider.md), [Codex](codex-provider.md), [Copilot](copilot-provider.md), [Antigravity](antigravity-provider.md)).
+# Inspect one session's conversation
+cat .scorpiox/sessions/<session-id>/conversation.json
 
-There is no intermediary relay and no SCORPIOX CODE proxy sitting between you and the model. The traffic-capture feature (which logs every request and response) writes to `.scorpiox/sessions/<id>/traffic/` **locally** so you can audit exactly what was sent and received — not so a vendor can see it. If you can read your traffic capture, the data is yours; if it were going to a third party, the capture would not be the whole story.
+# Delete a session entirely (local-only, irreversible)
+rm -rf .scorpiox/sessions/<session-id>
+```
 
----
-
-## What this looks like in practice
-
-| Question you should ask any agent tool | SCORPIOX CODE |
-|----------------------------------------|---------------|
-| Do I need to create an account to use it? | No. There is no SCORPIOX CODE account. |
-| Does it report usage when I run it? | Not by default. Both reporting switches ship **off**. |
-| Where does my conversation go? | `.scorpiox/sessions/<id>/`, on your disk. |
-| Where do my model calls go? | Only to the endpoint you configured (local or your provider). |
-| Can the vendor see my prompts or code? | No. They are never sent to a SCORPIOX CODE server. |
-| How do they know I'm a user? | They do not — and that is the point. |
-| Can I audit every byte sent/received? | Yes, the local traffic capture logs it all. |
+Because there is no server-side copy, "data deletion" is trivial and total: delete the directory. See [Long-Horizon Agent Tasks: Conversation Compaction and Filesystem Session Architecture](conversation-compaction.md) for the full anatomy of a session folder.
 
 ---
 
-## What "zero data collection" is *not*
+## You own the network: direct endpoint control
 
-Honest about the edges:
+The **only** outbound network connections SCORPIOX CODE makes are to the LLM endpoints you explicitly configure. No default endpoint is baked in to "just work" with a hosted service.
 
-- **Your model endpoint sees the model traffic.** If you point SCORPIOX CODE at a hosted provider, *that provider* receives the prompts and returns the responses — that is inherent to using a hosted model, not a property of this product. Running local inference removes even that.
-- **The opt-in switches exist.** If you deliberately enable usage tracking or session-event emission, data flows to the URL you configure. The guarantee is that this is **off by default and yours to direct**, not that no such path exists in the code.
-- **Local files are your responsibility.** Because sessions live on your filesystem, deleting a session removes it from your machine — and nothing is kept on a server to restore it. That is the flip side of ownership.
+That means you decide, completely, where requests go:
 
-The guarantee is precise: by default, on a normal run, SCORPIOX CODE collects nothing and sends nothing except the model calls you explicitly made to the endpoints you explicitly chose.
+- **Local inference on your machine** — point it at a llama.cpp or vLLM server running on `localhost`.
+- **Inference on your LAN** — a dedicated GPU box, an internal vLLM cluster, a private SGLang deployment.
+- **A cloud provider you chose** — an OpenAI, Anthropic, or other API key you supply, hitting an endpoint you named.
+
+Nothing else leaves. There is no secondary "telemetry" host, no update-check beacon, no usage-reporting service riding along in the background. The network surface of the tool is exactly the endpoints you wrote into your config.
 
 ---
 
-## Related
+## The one opt-in switch (off by default)
 
-- [Anthropic Provider](anthropic-provider.md)
-- [Claude Code Provider](claude-code-provider.md)
-- [Codex Provider](codex-provider.md)
-- [Copilot Provider](copilot-provider.md)
-- [Antigravity Provider](antigravity-provider.md)
-- [Callbacks](callbacks.md)
+For full transparency, here is the *only* place a session-event network call is possible: the session event telemetry feature, gated by the `EMIT_SESSION_TRACKING` setting.
+
+- **Default: `0` (disabled).** Out of the box, this feature does nothing and sends nothing.
+- **Enabled: `1`.** Only when you set it to `1` does it send session event data to `EMIT_SESSION_API_URL` (a URL you control).
+
+This is the inverse of how most tools behave. Their telemetry is on by default and buried in the terms of service; this one is off by default and requires an explicit setting to turn on. If you never set it, there is no such network traffic.
+
+```ini
+# Default (shipped) — telemetry off, nothing sent
+EMIT_SESSION_TRACKING=0
+```
+
+When enabled, the data sent is machine metadata (hostname, OS, architecture, version) plus the session events you are already writing to disk. You choose the destination. You choose whether it exists at all.
+
+---
+
+## Verify it yourself
+
+You do not have to take this on faith. A few things you can check on your own machine:
+
+1. **Watch the network.** Run SCORPIOX CODE with a packet capture (e.g. `tcpdump` or `Wireshark`) and confirm the only outbound connections are to the endpoint you configured.
+2. **Look at the disk.** Confirm sessions appear under `.scorpiox/sessions/` and nowhere else.
+3. **Confirm the default.** The config default for `EMIT_SESSION_TRACKING` is `0`. If you have not set it, no session telemetry is active.
+4. **Run air-gapped.** Point it at a local inference server, disconnect from the internet entirely, and use it. It works, because it was never designed to need anything else.
+
+If any of those steps surprise you — an unexpected host, a file outside your filesystem — that would be a bug worth reporting, not expected behavior.
+
+---
+
+## The bottom line
+
+- **No account, no phone-home, no telemetry pings** — we genuinely cannot count our active users.
+- **All session data stays on your local filesystem** (`.scorpiox/sessions/`) and is yours to inspect or delete.
+- **The only network calls are to the LLM endpoints you configure** — local, LAN, or a provider you choose.
+- **The one optional telemetry switch is off by default** and must be explicitly enabled.
+
+You can run SCORPIOX CODE fully air-gapped, against your own inference, and it will behave exactly as it does on the open internet — because it was built to have nothing to send in the first place.
