@@ -6,8 +6,8 @@ High-performance native coding assistant with 100% local filesystem sessions.
 
 ## Architecture & Systems Engineering Truth
 
-- **211,000 lines of pure hand-crafted C.** No runtime, no interpreter, no JIT.
-- **119 standalone native C binaries.** Each capability compiles to its own self-contained executable target.
+- **221,000 lines of pure hand-crafted C99.** No runtime, no interpreter, no JIT.
+- **120 standalone native C binaries.** Each capability compiles to its own self-contained executable target.
 - **Zero dependencies.** No Node.js, no Python, no Electron, no `npm` packages, no package manager.
 - **Sub-millisecond CLI startup.** No cold-start tax, no garbage collector, no VM warm-up.
 - **100% local filesystem sessions.** Raw JSON transcripts on disk. Complete offline auditability, replay, and wire-level traffic logging.
