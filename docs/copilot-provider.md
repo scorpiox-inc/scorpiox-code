@@ -1,10 +1,10 @@
 # Using GitHub Copilot CLI Subscription in SCORPIOX CODE
 
-Have a GitHub Copilot subscription (Individual, Business, or Enterprise — the same one the official Copilot CLI signs into) but no API key? You can use it directly in SCORPIOX CODE. Instead of metering a vendor API key, the **Copilot provider** signs you in with the same OAuth **device-code login** the official CLI uses and runs requests against the Copilot endpoint your subscription already pays for.
+Have a GitHub Copilot subscription (Copilot Free, Pro, Pro+, Business, or Enterprise) but no desire to manage yet another API key? You can use it directly in SCORPIOX CODE. The **Copilot provider** signs you in with the same OAuth device-code login the GitHub Copilot CLI uses and runs requests against the backend your subscription already pays for. No per-token billing, no key to rotate.
 
-This page walks through the **device-code login**, how the token is stored and kept fresh automatically, how to switch accounts and models with profiles, how to drive a login without a TTY (**machine mode**), and how direct Copilot subscription access differs from the standard API-key provider.
+This page walks through the **device-code login**, how the token is stored and kept fresh, how to switch between accounts and models, and how Copilot subscription access differs from the standard API-key provider.
 
-Docs for SCORPIOX CODE @ `b978da9`.
+Docs for SCORPIOX CODE @ `abaad58`.
 
 ---
 
@@ -12,318 +12,170 @@ Docs for SCORPIOX CODE @ `b978da9`.
 
 | Scenario | Example |
 |----------|---------|
-| **You have a GitHub Copilot subscription** | Individual, Business, or Enterprise seat you already pay for |
-| **You don't have (or don't want) an OpenAI API key** | No per-token API billing — requests draw on your Copilot plan |
-| **You want Claude / GPT / Gemini models through GitHub's backend** | Claude Sonnet, GPT, and Gemini model IDs all run over one Copilot sign-in |
-| **Headless / over SSH** | The device-code flow works over SSH: open a link and type a code on any device, no browser needed on the box |
-| **Driven by SCORPIOX BOT** | The login can be started and polled as separate commands (`--start` / `--poll`) with no open TTY — see [Machine mode](#machine-mode-no-tty) |
+| **You have a GitHub Copilot subscription** | Any paid or free Copilot plan tied to your GitHub account |
+| **You don't have (or don't want) an API key** | Requests draw on your subscription's usage allowance, not metered billing |
+| **Headless / over SSH / in a container** | The device-code flow works over SSH: approve in a browser on any device, no localhost redirect needed |
+| **You want Claude or GPT models under one subscription** | One GitHub sign-in unlocks the models your Copilot plan includes |
 
-If you are instead calling an OpenAI-compatible server with an API key (`OPENAI_API_KEY` and `OPENAI_BASE_URL`), use `PROVIDER=openai` instead. The two are different billing models for overlapping models — see [Copilot provider vs. the OpenAI API-key provider](#copilot-provider-vs-the-openai-api-key-provider) below.
+If you are instead calling an OpenAI-compatible API with an API key, use the standard API-key provider instead — see [Using the OpenAI Provider](openai-provider.md). If you are on a ChatGPT or Codex subscription, see [Using OpenAI Codex & ChatGPT Subscription in SCORPIOX CODE](codex-provider.md).
 
-> **Subscription, not API.** The Copilot provider authenticates with OAuth and draws on your account's plan allowance (the monthly / premium-interaction quota your Copilot seat carries). It does **not** require an `OPENAI_API_KEY` and does **not** bill you per token against an API account.
+> **Subscription, not API.** The Copilot provider authenticates with OAuth device-code login and uses your Copilot plan's usage allowance (premium interactions). It is a different billing model from an API key.
 
 ---
 
 ## Step 1 — Sign in with the device-code flow
 
-The default login is the **OAuth device-code flow**. It is deliberately headless- and SSH-friendly: SCORPIOX CODE prints a link and a one-time code, you sign in from a browser on whatever device is already signed in, then SCORPIOX CODE polls in the background and saves the token when you're authorized. No redirect server and no pasting a callback URL.
+Run the dedicated login command:
 
 ```bash
 scorpiox-copilot-login
 ```
 
-You'll see something like this:
+This uses GitHub's **OAuth device-code flow**, which is deliberately headless-friendly. SCORPIOX CODE prints a link and a one-time code:
 
 ```
-Requesting device code...
-
 ┌─────────────────────────────────────────────────────┐
 │  Visit: https://github.com/login/device             │
-│  Enter code: ABCD-EFGH                              │
+│  Enter code: XXXX-XXXX                              │
 └─────────────────────────────────────────────────────┘
-
-Waiting for authorization...
 ```
 
-Do exactly what it says:
+Do exactly what it asks:
 
-1. **Open the printed link** — `https://github.com/login/device` — in a browser, on any device where you're signed into GitHub.
-2. **Enter the one-time code** shown in the terminal and approve the request.
-3. Come back to your terminal and wait — SCORPIOX CODE polls automatically and, on success, saves the token. You'll see:
+1. **Open the URL** (`https://github.com/login/device`) in a browser on any device — including your phone.
+2. **Sign in to GitHub** and enter the one-time device code.
+3. **Authorize** the requested permissions.
 
-```
-Authorized!
-  Login successful
-  Saved to /home/you/.copilot/.credentials.json
-  Also wrote /home/you/.copilot/config.json
-```
+SCORPIOX CODE polls GitHub in the background and completes automatically the moment you approve. There is no localhost redirect and no URL pasting. Device codes are time-limited (typically under 15 minutes) — if the code expires before you authorize, just run the command again.
 
-A few things worth knowing about this flow:
+Useful options:
 
-- **The code window is about 15 minutes.** If the wait times out or the code expires, just re-run `scorpiox-copilot-login` and a fresh code is issued.
-- **Never share the code.** It's a credential. Anyone who has the code and is watching the terminal can bind it to your account.
-- **No browser on the box? No problem.** Approve from your laptop or phone and the terminal picks it up — this is the main reason the device-code flow is the default.
+| Option | Effect |
+|--------|--------|
+| `scorpiox-copilot-login --force` | Overwrite existing stored credentials |
+| `scorpiox-copilot-login --name <account>` | Save this login as a named account (see [Multiple accounts](#multiple-accounts)) |
 
-### Replace existing credentials
-
-If you've already logged in and want to re-bind (new account, rotated token, wrong seat), overwrite with:
-
-```bash
-scorpiox-copilot-login --force
-```
-
-### Named accounts
-
-By default the login writes to `~/.copilot/.credentials.json`. To keep several GitHub accounts side by side, give each one a name:
-
-```bash
-scorpiox-copilot-login --name work      # writes ~/.copilot/accounts/work.json
-```
-
-Named accounts live in `~/.copilot/accounts/<name>.json`.
-
-### VS Code app variant
-
-If your credential comes from a VS Code app sign-in rather than the CLI flow, pass `--vscode`. It uses the VS Code OAuth client and writes the same `.credentials.json` shape (a `ghu_` token rather than a `gho_` one). Use the default CLI login unless you specifically have a VS Code-bound token.
-
-```bash
-scorpiox-copilot-login --vscode
-```
+On success, SCORPIOX CODE writes your credentials to `~/.copilot/.credentials.json` and configures a profile automatically.
 
 ---
 
-## Step 2 — Turn on the Copilot provider
+## Step 2 — Use the provider
 
-On success, SCORPIOX CODE offers to write a ready-to-use profile:
-
-```
-Create 'copilot' config profile?
-  Will create: /home/you/.claude/scorpiox-env/copilot.txt
-  Contents:
-    PROVIDER=copilot
-    COPILOT_TOKEN_SOURCE=local
-    MODEL=claude-sonnet-5
-
-Create? [Y/n]
-```
-
-Say yes (or create the file yourself), then activate it in-session:
-
-```
-/profile copilot     # activate and persist
-```
-
-Or set the keys yourself in any cascade tier, a named profile, or as OS environment variables. The minimal set for a personal subscription is:
+Select the provider with a single setting:
 
 ```
 PROVIDER=copilot
-COPILOT_TOKEN_SOURCE=local
 ```
 
-That's it. `MODEL` defaults to `claude-sonnet-5` if left empty.
+Or from the command line:
 
-### Configuration keys
+```bash
+scorpiox --provider copilot
+```
 
-All keys can live in any cascade tier of `scorpiox-env.txt`, in a named profile, or as OS environment variables. See [Configuration Cascade and Environment Profiles](scorpiox-env.md) for the full cascade and precedence rules.
+The default model is chosen for your plan (for example `claude-sonnet-5`); override it with `COPILOT_MODEL=<model>` if you want a specific model your plan includes. To see what your account can access, run `scorpiox-copilot-models`, which lists the models your Copilot plan exposes.
 
-| Key | Type | Default | Description |
-|-----|------|---------|-------------|
-| `PROVIDER` | choice | *(unset)* | Set to `copilot` to activate this provider. |
-| `COPILOT_TOKEN_SOURCE` | choice | `local` | Where to get the OAuth token: `local` (default — read from `~/.copilot/.credentials.json`), `config` (resolved from `scorpiox-env.txt`), `remote`, `ssh`, or `tcp`. Use **`local`** for a subscription you logged into with `scorpiox-copilot-login`. |
-| `COPILOT_GITHUB_TOKEN` | text | *(empty)* | A `gho_` GitHub token (the official Copilot CLI identity). When set, SCORPIOX CODE skips the JWT exchange and talks to the CLI endpoint directly — useful when you already have a CLI token in the environment. |
-| `COPILOT_MODEL` | text | *(empty)* | Model override. Takes precedence over the generic `MODEL` key. |
-| `MODEL` | text | *(empty)* | Which model to run. Accepts short aliases or a full Copilot model ID (see [Choosing a model](#choosing-a-model)). Empty resolves to the built-in default. |
-| `COPILOT_REASONING_EFFORT` | choice | *(empty)* | Reasoning effort: `low`, `medium`, or `high`. Falls back to `REASONING_EFFORT`, then `OPENAI_REASONING_EFFORT`. `off` / `none` / `0` disables it. |
-| `TOOLS` | bool | `1` | Include the tool-calling block in requests (on by default). |
-| `THINKING` | bool | `0` | Set to `1` to default reasoning effort to `high` when no explicit effort is set. |
-
-> **For a personal subscription you only need two keys:** `PROVIDER=copilot` and `COPILOT_TOKEN_SOURCE=local` (plus optionally `MODEL`). The `remote` / `ssh` / `tcp` sources exist for shared or remote token setups and are not needed for a normal Copilot login.
-
-### Where the token lives
-
-On login, SCORPIOX CODE writes the OAuth token to `~/.copilot/.credentials.json` — a small JSON file holding the GitHub token (`gho_` for the CLI flow, `ghu_` for the VS Code variant), its type, scope, and a timestamp, with `0600` permissions. The CLI login also writes `~/.copilot/config.json` so other Copilot-aware tools can find the same token. On every request, `COPILOT_TOKEN_SOURCE=local` reads from the credentials file. No API key is involved, and no key is ever written.
+To check your allowance and plan, run `scorpiox-copilot-usage` — it reports your premium interaction quota, how much remains, and your reset date.
 
 ---
 
-## Token persistence and automatic refresh
+## How the token is stored and refreshed
 
-The GitHub token from the device-code login is long-lived, but the short-lived Copilot **JWT** it maps to is not. You don't manage either — with `COPILOT_TOKEN_SOURCE=local`, SCORPIOX CODE handles it on **every request**:
+Two layers of tokens are involved, and SCORPIOX CODE manages both:
 
-- **Proactive refresh.** Before the JWT gets close to expiring (a 5-minute buffer ahead of its expiry), the provider re-exchanges the stored GitHub token for a fresh JWT, so in-flight work never hits an expired credential.
-- **Reactive recovery.** If a request still comes back unauthorized (HTTP 401), the provider refreshes once and retries.
-- **Caching.** The exchanged JWT is cached locally (`~/.copilot/.copilot-token-cache.json`) and only re-exchanged when it's actually expired — not on every single call.
-- **CLI tokens skip the exchange.** If you're using a `gho_` token (`COPILOT_GITHUB_TOKEN`), there is no JWT step at all; SCORPIOX CODE talks to the endpoint directly.
-- **Remote sources always fetch fresh.** In `remote` / `ssh` / `tcp` modes the token is re-fetched on every request, so there's no local expiry to worry about.
-- **Manual refresh.** You can force a refresh any time:
+1. **Your GitHub token** is saved to `~/.copilot/.credentials.json` after the device-code login.
+2. A **short-lived Copilot session token** is exchanged from it automatically when needed, and cached in `~/.copilot/.copilot-token-cache.json`.
 
-```bash
-scorpiox-copilot-refreshtoken            # refresh if the cached JWT is expired
-scorpiox-copilot-refreshtoken --force    # always re-exchange
-scorpiox-copilot-refreshtoken --verbose  # show token details
-```
+You will never be asked to re-enter the exchange manually:
 
-As long as `~/.copilot/.credentials.json` is intact, you generally only sign in once. If you ever see an "unauthorized" or "token expired" hint, the fix is almost always one of:
+- On startup, SCORPIOX CODE loads the cached session token and re-exchanges it **only when it has expired**.
+- During a session, a `401 Unauthorized` response triggers one automatic refresh and a retry, so long conversations survive token expiry.
+- You can force it with `scorpiox-copilot-refreshtoken --force`.
 
-```bash
-# 1. Refresh the JWT in place
-scorpiox-copilot-refreshtoken --force
+Because the long-lived token lives on disk under your home directory, the setup survives restarts and new terminal sessions — log in once.
 
-# 2. If that keeps failing, re-bind with a full login
-scorpiox-copilot-login --force
-```
+### Environment token overrides
 
-You can also inspect the resolved token without making a model request, for diagnostics:
+If you prefer to supply a GitHub token from the environment (for example in CI), the Copilot provider checks, in order:
 
-```bash
-scorpiox-copilot-fetchtoken -local       # read from ~/.copilot/.credentials.json
-scorpiox-copilot-fetchtoken -config      # read source from scorpiox-env.txt
-scorpiox-copilot-fetchtoken -ssh         # read from a remote machine via SSH
-scorpiox-copilot-fetchtoken -remote      # fetch from the HTTP endpoint
-scorpiox-copilot-fetchtoken -tcp         # fetch over the raw TCP socket
-```
+1. `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, or `GITHUB_TOKEN` environment variables
+2. The local credential files under `~/.copilot/` and `~/.config/github-copilot/`
 
-The output is a single JSON line: `{"access_token":"...","expires_at":...}`. Use it to confirm the token source resolves to the account you expect before a long run.
+### Remote token sources
 
-### Inspecting usage instead of per-token metering
+For fleets and shared machines, `COPILOT_TOKEN_SOURCE` can fetch credentials from somewhere other than the local disk:
 
-Because you're on a subscription, there's no per-token metering. Use `scorpiox-copilot-usage` to see your plan, your premium-interaction (AIC) quota, and when it resets:
+| `COPILOT_TOKEN_SOURCE` | Where the token comes from |
+|------------------------|----------------------------|
+| `local` (default) | Files under your home directory |
+| `ssh` | A remote machine (`COPILOT_SSH_HOST`, `COPILOT_SSH_USER`, optional `COPILOT_SSH_PORT`, `COPILOT_SSH_PASS`) |
+| `tcp` | A TCP endpoint |
+| `remote` | An HTTP endpoint (`COPILOT_REMOTE_URL`) |
 
-```bash
-scorpiox-copilot-usage        # human-readable summary: plan, AIC remaining, reset date
-scorpiox-copilot-usage --json # raw JSON to stdout
-```
+You can also point at a specific credentials file with `COPILOT_CREDENTIALS_FILE`.
 
 ---
 
-## Multi-account and profile switching
+## Multiple accounts
 
-Many people have more than one GitHub account (personal + work, for example). The Copilot provider supports that in two layers: **multiple stored logins** and **named config profiles**.
-
-### Store more than one login
-
-Log in to several GitHub accounts and give each a name:
+Sign in more than once with `--name` to keep several GitHub accounts side by side:
 
 ```bash
 scorpiox-copilot-login --name work
 scorpiox-copilot-login --name personal
 ```
 
-Each writes its own file under `~/.copilot/accounts/`. Create one profile per account, each pointing `COPILOT_TOKEN_SOURCE` at `local` so it reads the right stored token.
-
-### Switch accounts and models in-session
-
-Switching is just switching profiles — no re-login, no restart:
-
-```
-/profile copilot     # persistent — writes ACTIVE_PROFILE, survives restarts
-/use copilot         # session-only — gone when the session ends
-/profile            # list available profiles and which is active
-/profile off        # deactivate
-```
-
-`/profile` and `/use` both trigger a live provider reload, so the new backend and model take effect immediately. If the new profile fails to initialize, SCORPIOX CODE reverts to the previous one. See [Configuration Cascade and Environment Profiles](scorpiox-env.md) for the full switching semantics.
-
-### Inspect what's actually configured
-
-Use `scorpiox-config` to see resolved values and where each comes from (which cascade tier won):
-
-```bash
-scorpiox-config            # open the interactive config editor
-scorpiox-config --verbose  # print key values (PROVIDER, COPILOT_TOKEN_SOURCE, MODEL, ACTIVE_PROFILE, ...) with their source tier
-```
+Each named login is saved under `~/.copilot/accounts/<account>.json` and gets its own profile (for example `copilot_work`), so you can jump between employers, orgs, or a work/personal split without re-authenticating.
 
 ---
 
-## Machine mode (no TTY)
+## Switching profiles: `/profile` vs `/use`
 
-Sometimes you can't hold a terminal open while a login is in flight — a background agent, a CI step, or SCORPIOX BOT's provider flow. For that, the login tool ships an **additive machine mode**: the same device-code flow split into separate, non-interactive commands that print a single line of JSON to stdout. Tokens are **never** printed — only status. Running the tool with no machine flag is byte-for-byte the original interactive behaviour.
+SCORPIOX CODE profiles are named sets of settings. Two commands switch between them:
 
-| Flag | What it does |
-|------|--------------|
-| `--status` | Report the login state for this node (and `--name` if given). |
-| `--start` | Begin the login: returns the `verify_url` and `user_code`, and keeps the pending state in `~/.claude/.login-pending/` for 15 minutes. |
-| `--poll` | One non-blocking check. Reports `pending` until the user approves, then exchanges and saves the tokens. |
-| `--cancel` | Drop a pending login. |
-| `--create-profile` | With `--poll`: also write the `copilot` profile. |
-| `--name <account>` | Target a named account file (`~/.copilot/accounts/<account>.json`). |
+| Command | Behavior |
+|---------|----------|
+| `/profile <name>` | Switches the **saved** configuration to that profile — the choice persists into future sessions. `/profile` with no argument opens a picker. |
+| `/use <name>` | Switches to a profile **for this session only** — no file is written, and the next session returns to the saved profile. |
 
-A typical machine-mode login:
+Typical Copilot flows:
 
-```bash
-# 1. Start — prints the link and the one-time code
-scorpiox-copilot-login --start
-#   {"ok":true,"provider":"copilot","flow":"device_code","verify_url":"https://github.com/login/device","user_code":"ABCD-EFGH","interval":5,"expires_in":900,"hint":"Open the link, enter the code, approve. This page checks automatically."}
+- You logged in as `copilot` and later added a second account `copilot_work`. Use `/use copilot_work` to try the work account for one session without changing your default.
+- The work account should be the default from now on: `/profile copilot_work`.
 
-# 2. Open that link on any device, sign in, and enter the user code.
-
-# 3. Poll until it reports done (pass --create-profile to also write the profile)
-scorpiox-copilot-login --poll
-#   {"ok":true,"provider":"copilot","state":"pending","interval":5}
-#   {"ok":true,"provider":"copilot","state":"done","logged_in":true,"path":"/home/you/.copilot/.credentials.json","profile":"copilot","profile_created":true}
-```
-
-Things worth knowing:
-
-- **State survives between commands.** Between `--start` and `--poll` the device-auth state lives in `~/.claude/.login-pending/copilot-<name|default>.json` (mode `0600`), so the calls can be separate processes on the same node.
-- **Fifteen-minute window.** If the code hasn't been approved within 15 minutes the pending state is dropped and `--poll` fails with `expired` — run `--start` again.
-- **`--poll` is non-blocking.** Each call does one check and returns; keep calling it (honouring the `interval` it reports) until it reports `logged_in`.
-- **One JSON line per call.** Everything is on stdout as a single line; the caller reads the last line that starts with `{`. A failure looks like `{"ok":false,"provider":"copilot","error":"...","detail":"..."}`.
-- **`--status` never prints tokens** — only whether a login exists and where.
+See [Configuration and Profiles](scorpiox-env.md) for the full resolution rules and where profile files live.
 
 ---
 
-## Choosing a model
+## Copilot subscription vs. the API-key provider
 
-`MODEL` (or the higher-precedence `COPILOT_MODEL`) accepts either a short alias or a full Copilot model ID. The aliases at this commit resolve to:
+The two paths look similar in configuration but are different billing models:
 
-| `MODEL` value | Resolves to |
-|---------------|-------------|
-| *(empty)* | `claude-sonnet-5` (built-in default) |
-| `opus` | `claude-sonnet-5` |
-| `sonnet` | `claude-sonnet-5` |
-| `haiku` | `claude-sonnet-5` |
-| any `claude-*` / `gpt-*` / `gemini-*` / `kimi-*` ID | passed through as-is |
-
-Any ID that already starts with a known vendor prefix (`claude-`, `gpt-`, `gemini-`, `kimi-`) is forwarded unchanged, so you can request any model your Copilot plan exposes. Everything else falls back to the built-in default.
-
-> Note: the login-created `copilot` profile ships with `MODEL=claude-sonnet-5` out of the box. Change it to the ID you prefer if you want a different default.
-
-You can pin a specific version in your profile or switch it at runtime with the `/model` command. You can also set the reasoning effort with `COPILOT_REASONING_EFFORT` (`low`, `medium`, or `high`), or switch it in-session with the `/reasoning_effort` command.
-
-You can list every model the endpoint advertises with:
-
-```bash
-scorpiox-copilot-models              # pretty-printed model list
-scorpiox-copilot-models --json       # raw JSON to stdout
-```
-
----
-
-## Copilot provider vs. the OpenAI API-key provider
-
-It's easy to confuse the two because they can both run GPT models. Here's the difference:
-
-| | **Copilot provider** (this page) | **OpenAI provider** (`PROVIDER=openai`) |
+| | Copilot provider (`PROVIDER=copilot`) | OpenAI provider with API key |
 |---|---|---|
-| `PROVIDER` value | `copilot` | `openai` |
-| **Authentication** | OAuth device-code login (`scorpiox-copilot-login`) | `OPENAI_API_KEY` bearer token |
-| **Billing** | Your GitHub Copilot plan allowance (monthly / AIC quota) | Pay-per-token API usage (or your own server) |
-| **Token source** | `COPILOT_TOKEN_SOURCE` (local / config / remote / ssh / tcp) | `OPENAI_API_KEY` (+ optional `OPENAI_BASE_URL`) |
-| **Endpoint** | `api.githubcopilot.com` / `api.business.githubcopilot.com` | Any OpenAI-compatible `/v1/chat/completions` server |
-| **Best for** | People who already pay for GitHub Copilot | Pay-as-you-go API access, local or custom endpoints |
+| **Authentication** | OAuth device-code login, one sign-in | An API key such as `OPENAI_API_KEY` |
+| **Billing** | Your Copilot plan's usage allowance (premium interactions) | Per-token metered billing |
+| **Token handling** | Stored and refreshed automatically by SCORPIOX CODE | You manage the key |
+| **Best for** | Copilot subscribers who want zero key management | Pay-per-token access, custom endpoints, self-hosted OpenAI-compatible servers |
 
-Rule of thumb: **you have a GitHub Copilot subscription → `copilot`. You have an OpenAI API key or a self-hosted OpenAI-compatible server → `openai`.** See [Using the OpenAI Provider](openai-provider.md) for the full API-key configuration.
+If you have a GitHub Copilot subscription, this provider is almost always the simpler option — you sign in once and forget about it. Reach for the API-key provider only when you specifically need metered API access or a custom endpoint. The full API-key path is documented in [Using the OpenAI Provider](openai-provider.md).
 
 ---
 
-## Gotchas
+## Troubleshooting
 
-- **The login command and the provider are separate.** `scorpiox-copilot-login` writes the token file and offers a profile. You still need `PROVIDER=copilot` active (via `/profile`, `/use`, or `ACTIVE_PROFILE`) for SCORPIOX CODE to use it.
-- **The credentials file is live.** `~/.copilot/.credentials.json` holds a token that can renew your account session — don't commit it, don't share it, and don't loosen its permissions. It's written `0600` by default.
-- **Named accounts live in `~/.copilot/accounts/`, not the default file.** `--name work` writes `~/.copilot/accounts/work.json`. A profile only uses it if its token source points there.
-- **The device code expires in 15 minutes.** A timed-out login just means running it again for a fresh code; a machine-mode pending state is dropped on the same window.
-- **Never share the one-time device code.** It's a credential and a well-known phishing target. Anyone who has the code (and can open the link) can bind it to your account.
-- **`/profile` persists; `/use` does not.** Use `/profile` to make a Copilot account your standing default and `/use` to hop to it for a single session without writing anything.
-- **`COPILOT_MODEL` wins over `MODEL`.** If you set both, `COPILOT_MODEL` is the one that takes effect.
-- **A `gho_` token changes the wire.** Setting `COPILOT_GITHUB_TOKEN` switches SCORPIOX CODE to the official CLI endpoint and identity, which skips the JWT exchange. That path is what allows Claude models on every turn, including follow-up tool turns.
-- **Machine mode is additive.** `--status` / `--start` / `--poll` / `--cancel` are only active when you pass one of those flags; an unflagged `scorpiox-copilot-login` is the interactive flow.
+| Symptom | What to do |
+|---------|------------|
+| `device code expired — please try again` | The code timed out before you approved. Run `scorpiox-copilot-login` again and authorize promptly. |
+| `authorization was denied by the user` | The sign-in was rejected in the browser — run the login again and approve the permissions. |
+| Requests fail with authentication errors after a while | Force a refresh: `scorpiox-copilot-refreshtoken --force`. SCORPIOX CODE also retries automatically once on `401`. |
+| Wrong account is being used | Check which profile is active with `/profile`; re-run login with `--name` to add another account. |
+| Usage seems unexpectedly low | Check premium interaction quota and reset date with `scorpiox-copilot-usage`. |
+
+---
+
+## Related pages
+
+- [Configuration and Profiles](scorpiox-env.md) — environment files, `/profile`, and `/use`
+- [Using the OpenAI Provider](openai-provider.md) — the API-key billing path
+- [Using OpenAI Codex & ChatGPT Subscription in SCORPIOX CODE](codex-provider.md) — subscription sign-in for OpenAI services

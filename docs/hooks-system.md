@@ -1,349 +1,249 @@
 # Event Hooks in SCORPIOX CODE: Folder-Based Automation Architecture
 
-Every agent harness lets you react to what the agent is doing. Most of them bolt it on the hard way: a JSON config file you hand-edit, a plugin runtime you must compile, a YAML manifest you have to understand. SCORPIOX CODE takes the opposite route — **the hook system is just a folder**. You drop a script into the folder named after the event, and that is the whole setup. No manifest, no schema, no build step, no trust-review ceremony.
+You want something to happen every time a session starts, or every time the agent finishes a run, or every time an API error fires — but you do not want to write a config file, define a JSON schema, register a matcher, or review a trust hash before anything runs.
 
-This page explains how the folder-based hook system works in practice: the events, the arguments your scripts receive, the difference between synchronous and asynchronous hooks, and how SCORPIOX CODE's "zero-config" approach compares to Pi, Hermes, Codex, and Claude Code.
+**Folder-based event hooks** in SCORPIOX CODE are that mechanism: you drop a script file into the right folder and it runs. No config file, no YAML, no JSON schema, no matcher expressions, no review-and-trust ceremony. The folder is the configuration. The filename is the routing rule. That is the whole system.
 
-Docs for SCORPIOX CODE @ `b978da9`.
+Docs for SCORPIOX CODE @ `655c38f`.
+
+> **The whole idea in one line:** put a script in `.scorpiox/hooks/<event>/` and it runs automatically when that event fires — sync if the name starts with `sync-`, async (fire-and-forget) by default, disabled if the name starts with `_` or `.`.
 
 ---
 
-## The mental model: one folder per event
+## When you get a hook
 
-Everything lives under `.scorpiox/hooks/` in the working directory. Each lifecycle event gets its own subfolder. When SCORPIOX CODE fires that event, it runs every script it finds inside the matching folder — nothing else.
+A hook fires when a lifecycle event occurs. There is no registration step, no subscription, no config block to maintain. The moment a script appears in the correct event folder, the next time that event fires, the script runs.
 
 ```
-.scorpiox/
-  hooks/
-    session_start/
-      01-greet.sh
-      sync-00-protect.sh
-    user_message/
-      01-log.sh
-    api_error/
-      01-notify.sh
-    tool_use/
-      sync-00-audit.sh
-    ...
-  sessions/
-    2026_02_10_cool_newton/
-      hooks.log
+.scorpiox/hooks/
+  session_start/
+    sync-01-validate.sh      <- sync: blocks, exit code checked
+    02-notify.sh             <- async: fire-and-forget (default)
+    _03-legacy.sh            <- disabled: underscore prefix, skipped
+  session_end/
+    01-cleanup.sh
+  agent_complete/
+    01-report.py
+  api_error/
+    01-log-error.sh
+  ...
 ```
-
-If the event folder does not exist, SCORPIOX CODE does nothing — it is not an error. If it exists but is empty, SCORPIOX CODE also does nothing. There is no registry to keep in sync and no "hook not found" failure mode. **The filesystem is the configuration.**
 
 ---
 
 ## The events
 
-SCORPIOX CODE ships with a fixed set of lifecycle events. The complete list is always available at runtime:
+Every event that fires in a SCORPIOX CODE session has a corresponding folder. When the event fires, all enabled scripts in that folder are discovered and executed.
 
-```
-$ scorpiox-hook events
-```
+| Event | Fires when | Sample data |
+|---|---|---|
+| `session_start` | New session begins | `{"model":"opus","provider":"claude_code","log_level":"DEBUG"}` |
+| `session_end` | Session ends gracefully | `{}` |
+| `session_clear` | User runs `/clear` | `{}` |
+| `user_message` | User sends a message | `{"len":42}` |
+| `agent_run_start` | Agent begins processing | `{"msg_len":42}` |
+| `agent_complete` | Agent finishes a run | `{"turns":3,"history":8}` |
+| `agent_idle` | Agent fully stopped, waiting for input | `{}` |
+| `subagent_complete` | Sub-agent finishes a run | `{"turns":3,"history":8}` |
+| `agent_cancelled` | User cancels the agent | `{"reason":"user","turns":2}` |
+| `tool_use` | Tool invocation | `{"tool":"Bash","id":"toolu_01abc"}` |
+| `mcp_call` | MCP server tool call | `{"server":"filesystem","tool":"read_file"}` |
+| `api_response` | API response received | `{"turn":1,"content_count":2,"stop_reason":"end_turn","in_tokens":3721,"out_tokens":331}` |
+| `api_error` | API error occurred | `{"error":"rate_limited","status":429}` |
+| `api_retry_wait` | Transient API error, agent waiting to resend | `{"http_code":429,"attempt":1,"max_attempts":10,"delay_ms":30000,"reason":"HTTP 429","turn":36}` |
+| `api_retry_resume` | Agent resending after retry wait | `{"attempt":1,"turn":36}` |
+| `api_retry_exhausted` | Agent retries used up, loop stops | `{"http_code":429,"attempts":10,"reason":"HTTP 429","turn":36}` |
+| `compact` | Conversation compacted | `{"from":50,"to":12}` |
+| `hook_failed` | A sync hook exited non-zero | `{"exit_code":1,"hook":"session_start"}` |
 
-| Event | When it fires | Sample JSON in `$4` |
-|-------|---------------|---------------------|
-| `session_start` | A new session begins | `{"model":"opus","provider":"claude_code"}` |
-| `session_end` | The session ends cleanly | `{}` |
-| `session_clear` | The user runs `/clear` | `{}` |
-| `user_message` | The user submits a message | `{"len":42}` |
-| `agent_run_start` | The agent begins processing a turn | `{"msg_len":42}` |
-| `agent_complete` | The agent finishes a run | `{"turns":3,"history":8}` |
-| `agent_idle` | The agent is fully stopped, waiting at the prompt | `{}` |
-| `subagent_complete` | A sub-agent finishes a run | `{"turns":3,"history":8}` |
-| `agent_cancelled` | The user cancels the agent | `{"reason":"user","turns":2}` |
-| `tool_use` | A tool is invoked | `{"tool":"Bash","id":"toolu_01abc"}` |
-| `mcp_call` | An MCP server tool is called | `{"server":"filesystem","tool":"read_file"}` |
-| `api_response` | A model API response is received | `{"turn":1,"in_tokens":3721,"out_tokens":331}` |
-| `api_error` | A model API error occurs | `{"error":"rate_limited","status":429}` |
-| `api_retry_wait` | A transient API error, agent waiting to resend | `{"http_code":429,"attempt":1,"delay_ms":30000}` |
-| `api_retry_resume` | The agent resumes after the retry wait | `{"attempt":1,"turn":36}` |
-| `api_retry_exhausted` | All retries are spent, the loop stops | `{"http_code":429,"attempts":10}` |
-| `compact` | The conversation has been compacted | `{"from":50,"to":12}` |
-| `hook_failed` | An agentless hook exited non-zero | `{"exit_code":1,"hook":"session_start"}` |
-
-A few design notes:
-
-- **Unknown events are accepted.** If you or a custom integration fires an event name that is not in the table above, SCORPIOX CODE silently no-ops if the folder does not exist, and runs the folder if it does. You are free to extend the system with your own event names without touching any built-in code.
-- **The retry events are first-class.** Rate limits, throttling, and exponential backoff are part of normal operation, not edge cases. If your automation depends on knowing *why* a turn is slow, the `api_retry_wait` / `api_retry_resume` / `api_retry_exhausted` trio tells you exactly what is happening, with the attempt count, the HTTP status, and the delay in milliseconds.
-- **`compact` is a distinct event.** Compaction is not a background detail — it is something you can log, audit, or trigger an alert on the moment it happens, with the before/after turn counts in the payload.
+The event list is not closed. `scorpiox-hook emit <any-name>` accepts arbitrary event names, so you can add your own events without touching the source.
 
 ---
 
-## Naming your hook files
+## Sync vs async: the naming rule
 
-The filename is the entire configuration. There is no separate metadata file, no frontmatter, no `enabled: true` toggle.
+The execution model is determined by the filename, not by a config key.
 
-| Filename pattern | Meaning |
-|------------------|---------|
-| `01-notify.sh` | **Async** (default). Fire-and-forget; runs in the background after the event. |
-| `sync-01-validate.sh` | **Sync** (blocks). Runs before async hooks; its exit code is checked. |
-| `_disabled.sh` | **Skipped.** Any leading underscore disables the hook without deleting it. |
-| `.hidden.sh` | **Skipped.** Any leading dot also disables the hook. |
+| Filename prefix | Mode | Behaviour |
+|---|---|---|
+| `sync-` (e.g. `sync-01-validate.sh`) | **Sync** | Blocks the caller. Exit code is checked. If any sync hook exits non-zero, all remaining sync hooks still run (they are not short-circuited), but the async phase is skipped entirely. |
+| anything else (e.g. `02-notify.sh`) | **Async** (default) | Fire-and-forget. The script runs in a detached background process. Exit code is recorded in the log but does not affect the caller. |
+| `_` prefix (e.g. `_03-legacy.sh`) | **Disabled** | Skipped. The script is not executed. Rename to remove the prefix to re-enable. |
+| `.` prefix (e.g. `.hidden.sh`) | **Disabled** | Same as underscore. Useful for temporarily stashing a hook. |
 
-The numeric prefix controls **execution order** within each class. `00-`, `01-`, `02-`, etc. are run in sorted filename order, so you can compose a pipeline of small single-purpose scripts without them interfering with each other.
+Numbering at the front (`01-`, `02-`, etc.) controls sort order. Sync hooks run in sorted order, sequentially, one after another. Async hooks are sorted, then all forked in parallel — they do not wait for each other.
 
-To temporarily disable a hook without deleting it, just rename it with a `_` or `.` prefix. To re-enable it, rename it back. There is no cache to clear.
-
-### Supported script extensions
-
-| Extension | How it is executed |
-|-----------|--------------------|
-| `.sh` | `/bin/sh <script> <args>` (CRLF line endings are auto-fixed on the fly) |
-| `.ps1` | `pwsh -NoProfile -File <script> <args>` |
-| `.py` | `python3 <script> <args>` |
-| `.bat` / `.cmd` | `cmd.exe /c <script> <args>` (Windows only) |
-| anything else | Direct execution — must have a shebang on Unix, or be a native executable |
-
-Because the interpreter is chosen by extension, you do not need to set the executable bit on shell, PowerShell, or Python hooks. The hook runs the same way on every machine that has the matching interpreter installed.
+**Why this design matters:** sync hooks are for work that must complete before the agent proceeds — validation, precondition checks, environment setup. The agentless mode (headless, CI, scripted runs) relies on this: the `session_start` sync hook gates the entire session. If it exits non-zero, the session does not begin and the failure is logged as a `hook_failed` event.
 
 ---
 
 ## What your script receives
 
-Every hook script gets **four positional arguments** in the same order, every time:
+Every hook script receives four positional arguments:
 
 | Position | Value | Example |
-|----------|-------|---------|
+|---|---|---|
 | `$1` | Event name | `session_start` |
-| `$2` | Session ID (or the literal string `none`) | `2026_02_10_cool_newton` |
-| `$3` | ISO timestamp | `2026-02-10T20:12:59Z` |
-| `$4` | JSON payload, always valid JSON (empty object `{}` when there is nothing to send) | `{"model":"opus"}` |
+| `$2` | Session ID | `2026_02_10_cool_newton` or `none` |
+| `$3` | ISO 8601 UTC timestamp | `2026-02-10T20:12:59Z` |
+| `$4` | JSON data (or `{}`) | `'{"model":"opus"}'` |
 
-In addition, four environment variables are set for convenience:
+In addition, four environment variables are set for every hook invocation:
 
-| Variable | Meaning |
-|----------|---------|
-| `SX_CWD` | Working directory at the time the hook ran |
-| `SX_HOOKS_DIR` | The `.scorpiox/hooks` directory |
-| `SX_EVENT` | Same as `$1` |
-| `SX_SESSION_ID` | Same as `$2` |
+| Variable | Value |
+|---|---|
+| `SX_CWD` | Current working directory |
+| `SX_HOOKS_DIR` | Path to `.scorpiox/hooks` |
+| `SX_EVENT` | Event name (convenience, same as `$1`) |
+| `SX_SESSION_ID` | Session ID (convenience, same as `$2`) |
 
-### A real example
+A minimal sync hook that checks an environment precondition:
 
 ```sh
 #!/bin/sh
-# .scorpiox/hooks/api_error/01-notify.sh
-# $1=event  $2=session  $3=timestamp  $4=json
-case "$4" in
-  *rate_limited*|*429*)
-    notify-send "SCORPIOX CODE rate-limited" "session $2, $(date)"
-    ;;
-  *)
-    logger "scorpiox: api error in session $2: $4"
-    ;;
-esac
+# sync-01-check-env.sh
+# Blocks the session if a required env var is missing.
+
+if [ -z "$DATABASE_URL" ]; then
+  echo "DATABASE_URL is not set. Session will not start." >&2
+  exit 1
+fi
+exit 0
 ```
 
-```python
-#!/usr/bin/env python3
-# .scorpiox/hooks/tool_use/sync-00-audit.py
-import json, sys, os
-event, session, ts, payload = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
-data = json.loads(payload) if payload else {}
-tool = data.get("tool")
-if tool in ("Bash", "Edit"):
-    with open(os.path.expanduser("~/.scorpiox/audit.log"), "a") as f:
-        f.write(f"{ts} {session} {tool} {payload}\n")
-```
+An async hook that sends a notification on agent completion:
 
-Note that `sync-00-audit.py` is a **sync** hook — it runs before any async hooks in the same folder, and if it exits non-zero the async hooks for that event are skipped entirely. Use sync hooks as gates; use async hooks for everything else.
+```sh
+#!/bin/sh
+# 01-report.sh
+# Fires after agent_complete. Runs in background; exit code does not matter.
+echo "Agent finished: $1 session=$2 at $3" >> /tmp/agent-complete.log
+```
 
 ---
 
-## Sync vs. async: what the difference actually does
+## Supported script types
 
-This is the single most important design decision in the system, so it is worth being precise about.
+The interpreter is chosen by file extension. You do not need a shebang for the common cases.
 
-### Sync hooks
+| Extension | Interpreter | Notes |
+|---|---|---|
+| `.sh` | `/bin/sh` | CRLF line endings are auto-fixed in-place before execution. No `+x` permission needed. |
+| `.ps1` | `pwsh -NoProfile -File` | PowerShell. |
+| `.py` | `python3` | Python 3. |
+| `.bat` / `.cmd` | `cmd.exe /c` | Windows only. |
+| other (no extension) | direct `exec` | Must have a shebang on Unix. `+x` permission required. |
 
-- Run **first**, in sorted filename order, **sequentially**.
-- **Block** the event pipeline until they finish.
-- Their **exit code is checked**. If any sync hook exits non-zero, the pipeline **aborts** and the async hooks for that event are **not** run.
-- Their stdout and stderr are captured into the log file.
-
-Sync hooks are for things that must happen before anything else proceeds: validation, authorization, audit logging that you need to complete before the turn continues, rate-limit accounting.
-
-### Async hooks
-
-- Run **after** all sync hooks (only if no sync hook failed).
-- Run **in parallel** — each one is forked as a detached background process.
-- Their **exit code is logged but not enforced**. A failing async hook does not stop the agent.
-- Their stdout and stderr are redirected to the log file, not the terminal.
-
-Async hooks are for everything that is useful but not blocking: notifications, telemetry, file syncs, webhooks, metric pushes, anything where a crash in the hook should not crash the agent.
-
-### Why this split matters
-
-The common failure mode in other systems is a single hook that is both "do something important" and "do something that might fail." If the important part succeeds but the flaky part does not, the whole pipeline errors out. SCORPIOX CODE forces the decision at the filename: the hook you put in `sync-00-` is the one you trust to gate the pipeline, and the hooks you put in `01-`, `02-`, etc. are the ones you do not.
+The CRLF auto-fix means a `.sh` file edited on Windows and copied to a Unix host runs without the `bad interpreter` error. The fix is logged to stderr.
 
 ---
 
 ## Per-session logging
 
-Every hook invocation is logged — start, captured output, exit code, and duration — to a log file resolved as follows:
+Every hook invocation is logged. The log file is per-session when a session ID is present, so you can audit exactly which hooks ran for which session and what they output.
 
-| Condition | Log file |
-|-----------|----------|
-| A session is active and its session directory exists | `.scorpiox/sessions/<session_id>/hooks.log` |
-| No session, or the session directory is missing | `.scorpiox/hooks/logs/hook.log` |
+- **Per-session log:** `.scorpiox/sessions/<session-id>/hooks.log`
+- **Fallback (no session):** `.scorpiox/hooks/logs/hook.log`
 
-Each entry looks like this:
+The log records, for each hook: the timestamp, event name, script name, sync/async mode, the full stdout and stderr output, the exit code, and the wall-clock duration in seconds.
 
 ```
-═══ [2026-02-10T20:12:59] api_error/01-notify.sh (async) ═══
-<captured stdout/stderr>
-── EXIT=0 (0.03s) ──
+═══ [2026-02-10 20:12:59] session_start/sync-01-validate.sh (sync) ═══
+DATABASE_URL OK
+── EXIT=0 (0.02s) ──
 ```
-
-Because the log is **per-session**, you can open a specific session's hook log and see exactly which hooks ran, in what order, with what output, and how long each one took — without mixing it up with a different session's activity. This matters when you are debugging a production run: the hook log is a first-class artefact of the session, alongside the conversation transcript.
 
 ---
 
 ## The `scorpiox-hook` CLI
 
-The `scorpiox-hook` binary is a standalone, zero-dependency helper for working with the hook system from the shell. It is the same code path the agent uses internally, so anything you can do with it, you can do from a script.
+The hook runtime is a standalone binary (pure C + POSIX, no library dependencies) that ships with SCORPIOX CODE. It is called `scorpiox-hook` and sits next to the main binary.
 
-| Command | What it does |
-|---------|--------------|
-| `scorpiox-hook events` | Lists every known event with a one-line description. |
-| `scorpiox-hook init` | Scaffolds all event folders under `.scorpiox/hooks/`. Idempotent — existing folders are left untouched. |
-| `scorpiox-hook list [--event <name>]` | Lists installed hooks, their sync/async status, and the count of disabled hooks. |
-| `scorpiox-hook test <event> [name] [--data '{json}']` | Runs a hook (or all hooks for an event) with the documented sample payload, or a `--data` override. Always runs synchronously so you see the output. |
-| `scorpiox-hook install <event> <file> [--sync]` | Copies a script into the correct event folder. Pass `--sync` to prefix the destination filename with `sync-`. |
-| `scorpiox-hook emit <event> [--data '{json}'] [--session <id>]` | Fires an event immediately. Useful for testing your own custom events, or for wiring hooks into external CI. |
+| Command | Purpose |
+|---|---|
+| `scorpiox-hook init` | Scaffold all event directories under `.scorpiox/hooks/` |
+| `scorpiox-hook events` | List all known events with descriptions |
+| `scorpiox-hook list` | Show all installed hooks, their sync/async status, and disabled count |
+| `scorpiox-hook list --event <name>` | Filter to one event |
+| `scorpiox-hook test <event> [hook_name]` | Run hooks for an event with sample data (or a specific hook only). Does not require a live session. |
+| `scorpiox-hook install <event> <script_path> [--sync]` | Copy a script into the event folder. `--sync` adds the `sync-` prefix. |
+| `scorpiox-hook emit <event> [--data '{json}'] [--session <id>]` | Fire an event manually. Useful for testing or from external scripts. |
 
-### A typical setup flow
+`scorpiox-hook test` is the fastest way to verify a hook before committing it. It uses the built-in sample data for known events, so you do not need to construct the JSON by hand.
 
 ```
 $ scorpiox-hook init
-$ scorpiox-hook install api_error ./notify.sh
-$ scorpiox-hook test api_error
-$ scorpiox-hook list
-```
+$ scorpiox-hook install session_start ./check-env.sh --sync
+$ scorpiox-hook test session_start
+Testing session_start hooks with data: {"model":"opus","provider":"claude_code","log_level":"DEBUG"}
 
-That is the whole onboarding path. There is no config file to write, no restart required, and no "enable hooks" flag.
+  sync-01-check-env.sh  [SYNC]  OK
+```
 
 ---
 
-## How this compares to other agent harnesses
+## Kill switch and timeout
 
-The hook problem is solved differently in every major agent harness. Here is how SCORPIOX CODE's folder-based approach sits next to the alternatives.
+Two config keys control hook behaviour. They live in `scorpiox-env.txt`:
+
+| Key | Default | Purpose |
+|---|---|---|
+| `HOOKS_ENABLED` | `1` | Set to `0` to disable all hook execution. The kill switch. |
+| `HOOKS_TIMEOUT` | `30` | Timeout in seconds for sync hooks. Async hooks have no timeout (they are fire-and-forget). |
+
+---
+
+## Comparison: how SCORPIOX CODE hooks differ
 
 ### Claude Code
 
-Claude Code hooks are declared in `settings.json` (or `settings.local.json`), with each hook being a `command`, `http`, `mcp_tool`, or `prompt` entry keyed by event name and an optional `matcher` (a tool-name regex for `PreToolUse`/`PostToolUse`). Hooks are **always synchronous** with respect to the event that fires them — a `PreToolUse` hook that exits non-zero blocks the tool call. There is a newer async mode for notification-style hooks, but the core model is config-file-driven.
+Claude Code hooks are defined in `settings.json` files (`~/.claude/settings.json` for user scope, `.claude/settings.json` for project scope, plus managed policy settings and plugin hooks). Each hook requires:
 
-| Dimension | SCORPIOX CODE | Claude Code |
-|-----------|---------------|-------------|
-| Where hooks live | `.scorpiox/hooks/<event>/` folders | `settings.json` (user, project, or local) |
-| What a hook is | A script file | A JSON entry with a `command` / `http` / `mcp_tool` / `prompt` |
-| Sync/async | Explicit via filename prefix | Implicit per event type; opt-in `async` flag for notification hooks |
-| Ordering | Sorted by filename within each class | Order of the `hooks` array in JSON |
-| Disabling | Rename with `_` or `.` prefix | Remove or comment out the JSON entry |
-| Script language | Any extension supported by the OS (`.sh`, `.ps1`, `.py`, `.bat`, native) | Shell commands (or HTTP / MCP / prompt handlers) |
-| Per-session logging | Built-in, per-session log file | No built-in per-hook log; you redirect yourself |
-| Custom events | Accepted silently if the folder exists | Not supported — the event set is fixed |
+- An **event** key (e.g. `PreToolUse`, `SessionStart`, `Stop`).
+- A **matcher** expression that filters which tool calls or contexts trigger the hook.
+- A **handler** of one of five types: `command`, `http`, `mcp_tool`, `prompt`, or `agent`.
 
-The fundamental difference: **Claude Code hooks are data; SCORPIOX CODE hooks are files.** A JSON entry is easier to generate programmatically, but it is also a schema you have to keep valid. A file is easier to inspect, harder to get wrong, and works with any tool that already understands the filesystem.
+The matcher system is powerful but adds a second layer of configuration between the event and the script. Handler types beyond shell commands (HTTP endpoints, MCP tool calls, LLM prompt hooks, subagent hooks) each have their own schema and timeout rules. Async hooks are a separate opt-in per handler. There is no per-session log file; you debug with the `/hooks` menu or by inspecting the transcript.
 
-### Codex CLI
+**What SCORPIOX CODE does differently:** no config file, no matcher, no handler-type taxonomy. A script in the folder runs. The event name is the routing rule. The filename prefix is the sync/async decision. Per-session log files are built in.
 
-Codex hooks are declared in `hooks.json` or as inline `[hooks]` tables in `config.toml`, keyed by lifecycle event (`SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`, `UserPromptSubmit`, etc.). Each hook has a `matcher` (a tool-name pattern) and an array of handler objects with a `type` of `command` or `mcp_tool`. Codex has a **trust-review system**: non-managed hooks must be explicitly reviewed and trusted before they run, and the trust is tied to a content hash — edit the hook and it is marked for review again. There is also a `timeout` field per hook (default 600 s, 1–3 s for `SessionEnd`/`Interrupt`), an `async` flag, and a `statusMessage` that appears in the UI while the hook runs.
+### Codex
 
-| Dimension | SCORPIOX CODE | Codex CLI |
-|-----------|---------------|-----------|
-| Where hooks live | `.scorpiox/hooks/<event>/` folders | `~/.codex/hooks.json`, `<repo>/.codex/hooks.json`, or `config.toml` |
-| What a hook is | A script file | A JSON/TOML handler entry |
-| Trust model | The filesystem is the trust boundary | Content-hash-based review and trust ceremony |
-| Sync/async | Explicit via filename prefix | `async: true` flag per handler |
-| Timeout | Fixed 30 s (internal constant) | Configurable per hook, default 600 s |
-| Custom events | Accepted silently | Not supported — event set is fixed |
-| Per-session logging | Built-in | No built-in per-hook log |
+Codex hooks are defined in `hooks.json` files at four scope levels (system, user, project, plugin). Each hook entry requires a `command` or MCP tool reference. Before any non-managed hook runs for the first time, Codex requires you to **review and trust** it: the hook's hash is recorded, and any change to the script re-triggers the review. Use `/hooks` in the CLI to inspect, trust, or disable. `allow_managed_hooks_only` in `requirements.toml` lets administrators restrict which hooks can run.
 
-Codex's trust model is more rigorous in the sense that it forces an explicit decision per hook; SCORPIOX CODE's model is simpler in the sense that **placement is the decision**. You chose to write the file into the folder, so you are trusted. The trade-off is that there is no hash-pinned audit trail of *when* a hook was added, only the file's own modification time.
+**What SCORPIOX CODE does differently:** no trust-hash ceremony. A script that appears in the folder runs on the next event. There is no review step, no hash, no `/hooks` menu. The folder is the trust boundary: if the script is there, it runs.
 
-### Pi (Earendil)
+### Pi
 
-Pi does not have a separate hook system in the traditional sense. Its extensibility model is the **extension**: a TypeScript module loaded from `~/.pi/agent/extensions/` or the project extensions directory, which registers event handlers via `pi.on()`. Events include `session_start`, `session_shutdown`, `before_agent_start`, `agent_end`, `tool_call`, `tool_result`, `message_end`, `turn_end`, and others. Extensions run **inside the Pi process** with full OS permissions, and can mutate prompts, block tool calls, and register new tools and commands.
+Pi (badrapup/pi-mono) is a minimal TypeScript-based agent harness. Its extension model is module-based: you write a TypeScript extension module that implements a lifecycle hook interface, and the harness calls it. Extensions are npm packages or local modules loaded at session start. There is no folder-based script system; the unit of extension is a compiled module, not a script file.
 
-| Dimension | SCORPIOX CODE | Pi |
-|-----------|---------------|----|
-| Where extensions live | `.scorpiox/hooks/<event>/` script folders | `~/.pi/agent/extensions/` TypeScript modules |
-| What a handler is | A standalone script file | A TypeScript function registered via `pi.on()` |
-| Execution | Out-of-process (forked) | In-process (same runtime) |
-| Language | Shell, PowerShell, Python, batch, native | TypeScript / JavaScript |
-| Can block a tool call | Via `sync-` prefix (exit non-zero skips async hooks) | Yes — `tool_call` handlers can return a block |
-| Can mutate prompts | No | Yes |
-| Build step | None | None (uses `jiti`, no compile step), but requires Node.js |
-| Per-event logging | Built-in | Handled by the extension itself |
+**What SCORPIOX CODE does differently:** no build step, no package manager, no module system. A shell script is a hook. A Python script is a hook. A PowerShell script is a hook. The script language is determined by the file extension, and the interpreter is auto-selected.
 
-Pi's model is more powerful for deep integration — an extension can add a new tool, a new slash command, or a new model provider — but it is also a larger commitment: you are writing code in a specific language, inside a specific runtime, with a specific API surface. SCORPIOX CODE's model is deliberately narrower: hooks are scripts, not modules. You cannot add a new tool from a hook, and you cannot mutate the prompt. You *can* log, notify, audit, gate, and react — and you can do it in the language you already use for shell work.
+### Hermes
 
-### Hermes (Nous Research)
+Hermes (the harness referenced in SCORPIOX CODE's file-editing documentation) uses fuzzy search/replace blocks for file editing and has a different extension model. Its hook mechanism is not a folder-based script system; hooks are registered through the harness's own configuration.
 
-Hermes has four separate hook systems: **gateway hooks** (a `HOOK.yaml` + `handler.py` pair in `~/.hermes/hooks/<name>/`, loaded once at gateway startup for Telegram/Discord/Slack/WhatsApp/Teams channels), **plugin hooks** (registered via `ctx.register_hook()` inside a plugin), **shell hooks** (declared in a `hooks:` block in `config.yaml`, pointing at shell scripts), and **outbound webhooks** (signed HTTP pushes from `hooks.outbound` in `~/.hermes/config.yaml`). Gateway hooks are trusted-by-placement: dropping the two files into the directory is the opt-in.
-
-| Dimension | SCORPIOX CODE | Hermes |
-|-----------|---------------|--------|
-| Where hooks live | `.scorpiox/hooks/<event>/` folders | Multiple locations depending on hook type |
-| What a hook is | A script file | `HOOK.yaml` + `handler.py`, a plugin function, or a shell script path in YAML |
-| Event model | One flat set of lifecycle events | Gateway events, plugin events, shell hook points, and outbound webhooks are separate systems |
-| Language | Any supported extension | Python (gateway hooks), any (shell hooks) |
-| Can block a tool call | Via `sync-` prefix | Yes — shell `pre_tool_call` hooks can block |
-| Outbound webhooks | Not built-in (use an async hook that curls) | First-class (`hooks.outbound` in `config.yaml`) |
-| Per-session logging | Built-in | Handled by the hook itself |
-
-Hermes's four-system model reflects its architecture (multi-channel gateway, plugin runtime, shell integration) more than a design preference. SCORPIOX CODE's single-folder model is simpler at the cost of not having first-class webhook signing or per-channel routing — but those are things you can build with a 10-line async hook if you need them.
-
-### Side-by-side summary
-
-| Concern | SCORPIOX CODE | Claude Code | Codex CLI | Pi | Hermes |
-|---------|---------------|-------------|-----------|----|--------|
-| Config format | Filesystem folders | `settings.json` | `hooks.json` / `config.toml` | TypeScript extensions | YAML + Python pairs |
-| Sync/async | Filename prefix | Event-type dependent + `async` flag | `async` flag per handler | In-process, awaited | Per hook type |
-| Custom events | Yes (silent no-op) | No | No | Yes (via `pi.on`) | Yes (per system) |
-| Trust model | Placement = trust | Trust via config layer | Content-hash review | Load = trust (TS module) | Placement = trust (gateway) |
-| Per-session log | Built-in | No | No | No (extension handles) | No (hook handles) |
-| Language | `.sh`/`.ps1`/`.py`/`.bat`/native | Shell (or HTTP/MCP) | Shell (or MCP) | TypeScript | Python / shell |
-| Onboarding cost | `scorpiox-hook init` | Write JSON | Write JSON + trust review | Write TS module | Write YAML + Python |
+**What SCORPIOX CODE does differently:** the folder is the configuration. You do not register hooks in a config file. You place scripts in folders. The system discovers them at event time.
 
 ---
 
-## When to use what
+## The design principle
 
-| You want to... | Use |
-|----------------|-----|
-| Send a desktop or mobile notification on `api_error` | An **async** hook (`01-notify.sh`) |
-| Block the agent from proceeding if a pre-check fails | A **sync** hook (`sync-00-validate.sh`) that exits non-zero on failure |
-| Audit every `tool_use` call to a log file | A **sync** hook (so the audit is complete before the turn continues) or an async hook (if you accept eventual consistency) |
-| Push a webhook to an external system | An **async** hook that makes the HTTP call |
-| Test a hook before deploying it | `scorpiox-hook test <event>` with the built-in sample data |
-| Temporarily disable a hook | Rename it with a `_` prefix |
-| Add a hook for a custom event you define | Just create the folder — no registration needed |
-| See what ran in a specific session | Open `.scorpiox/sessions/<id>/hooks.log` |
+The consistent thread across all of these comparisons is the same: **SCORPIOX CODE's hook system has no configuration surface.** There is no file to edit, no schema to validate, no trust hash to review, no matcher to write, no handler type to choose. The folder path is the event. The filename prefix is the mode. The script is the behaviour.
+
+That is deliberate. Hooks are a systems-level concern: "when this happens, do that." The unit of automation in a Unix-like system is a script in a directory. SCORPIOX CODE treats hooks the same way: scripts in directories. Everything else — the event names, the arguments, the environment variables, the logging — is provided by the harness. You write the script. The harness handles the rest.
 
 ---
 
-## Gotchas
+## Tips
 
-- **The 30-second timeout is fixed.** There is no per-hook timeout configuration. A sync hook that runs for more than 30 seconds will be killed. For long-running work, split it into an async hook and let it run in the background.
-
-- **Async hooks are truly fire-and-forget.** If an async hook crashes, the agent does not know. Check the per-session log to confirm it ran.
-
-- **CRLF in shell scripts is auto-fixed**, but the file is modified in place. If your hooks directory is under version control, you will see the line-ending fix as a commit.
-
-- **The `hook_failed` event is agentless.** It fires when a sync hook exits non-zero *outside* of a normal agent run (for example, from `scorpiox-hook emit` in a CI script). During a normal agent run, a sync hook failure is handled by aborting the async phase of the same event; `hook_failed` is for the standalone path.
-
-- **Unknown events do not error.** If you mistype an event name in a folder, SCORPIOX CODE will silently never run it. Double-check event names with `scorpiox-hook events`.
-
-- **Hooks run with the session's working directory.** `SX_CWD` is set to that directory. If your hook needs to access files relative to the project root, use `SX_CWD` rather than assuming the current directory is the project root.
+- **Use `sync-` for gates, plain names for side effects.** If a hook's job is to prevent something from proceeding (validation, precondition check, environment setup), make it sync. If its job is to report, log, notify, or trigger a side process, make it async. The exit code of a sync hook is meaningful; the exit code of an async hook is informational.
+- **Test before you commit.** `scorpiox-hook test <event>` runs your hook with realistic sample data and shows you the output and exit code without starting a session.
+- **Check the per-session log.** When a hook misbehaves, the per-session log at `.scorpiox/sessions/<id>/hooks.log` has the full stdout/stderr, the exit code, and the duration.
+- **Disable without deleting.** Rename with a `_` prefix to disable. Rename back to re-enable. Useful for temporarily stashing a hook during debugging.
+- **Agentless mode.** In headless or scripted runs, the `session_start` sync hook is the gate. If it exits non-zero, the session does not begin. This is how CI pipelines use hooks as preconditions: validate the environment before the agent starts consuming tokens.
+- **CRLF is handled.** If you edit a `.sh` file on Windows and copy it to a Unix host, the CRLF line endings are auto-fixed in-place before execution. You do not need to run `dos2unix` first.
 
 ---
 
-## The bottom line
-
-Hook systems exist to answer one question: *when the agent does X, I want Y to happen too.* Every harness answers it, and the answers differ in where the configuration lives, how much ceremony the setup involves, and how much the hook can influence the agent's behavior.
-
-SCORPIOX CODE's answer is deliberately minimal: **a folder, a filename, a script.** The folder name is the event, the filename is the configuration, and the script is the behavior. There is no schema to validate, no build step to run, no trust hash to review, and no plugin runtime to understand. The trade-off is that hooks cannot mutate the agent's behavior mid-run the way a Pi extension or a Claude Code `PreToolUse` hook can — a sync hook can gate, but it cannot rewrite. For the tasks hooks are actually used for in practice — logging, notification, auditing, gating, telemetry — the folder model is the right amount of complexity: enough to do the job, not so much that the configuration becomes the project.
+*Related: [Scheduled Callbacks and Autonomous Agent Loops](callbacks.md), [Isolated Git Worktrees for Parallel Agent Sessions](git-worktrees.md), [Deterministic File Editing and Developer Autonomy in SCORPIOX CODE](file-editing.md)*

@@ -1,338 +1,150 @@
 # Managing Agent Sessions with scorpiox-tmux
 
-You can run several SCORPIOX CODE agents at once — one per repo, one per branch, one per task. But once they are off running in the background, where do you look to see what each one is doing, start another, or stop one that has gone off the rails?
+One agent is a chat window. Ten agents is an operations problem: which ones are running, which are stuck, which one needs a correction, and where is each one actually executing?
 
-**`scorpiox-tmux`** is the answer. It is the *Mission Control* for your agents: a terminal dashboard that shows every live agent session at a glance, and a command line (both inside the dashboard and as a headless CLI) to create, attach to, watch, poke, restart, and kill sessions. It is built to be driven from a small phone over SSH as easily as from a full terminal.
+**`scorpiox-tmux`** is the SCORPIOX CODE agent session manager. It is a single native binary that gives you a full-screen dashboard (TUI) plus a headless CLI over every agent session on the machine — start, attach, watch, send input, restart, kill — and it decides how each session is isolated: a kernel-namespaced container, a podman container, a WSL distro, or plain native. Every session is an ordinary terminal underneath, so anything you can type into a terminal you can drive from the dashboard, the CLI, or automation.
 
-A session is a single SCORPIOX CODE agent running in its own isolated environment — a container, a sandbox, or just its own directory. `scorpiox-tmux` is the one place you start one, peek in on it without attaching, send it a keystroke, or shut it down.
+Docs for SCORPIOX CODE @ `abaad58`.
 
-It comes in two faces that share the same engine:
-
-- **The TUI** — launch it with no arguments and you get a live dashboard: a list of active sessions up top, a `>` prompt at the bottom where you type slash commands, and a pane view for peeking and watching a session's screen.
-- **The headless CLI** — the same operations as `--` flags, for scripts, automation, and "I just want to do this one thing without a dashboard."
-
-Docs for SCORPIOX CODE @ `e30b171`.
-
-> **The whole idea in one line:** every agent is a *session*; `scorpiox-tmux` lists them, starts them, lets you peek or watch their screen, sends them input, and tears them down — all from one command, in a TUI or from a script.
+> **The whole idea in one line:** one small binary that starts, watches, and steers every SCORPIOX CODE agent session — with a live TUI dashboard for humans and the same commands headless for scripts.
 
 ---
 
-## Launching
+## The dashboard
+
+Run it with no arguments:
 
 ```bash
-scorpiox-tmux                 # launch the TUI (dashboard)
-scorpiox-tmux --list          # headless: list sessions and exit
+scorpiox-tmux
 ```
 
-Run it with no arguments and you get the dashboard. Run it with any `--` flag and it does that one headless thing and exits. There is no mix-and-match — a flag puts it in CLI mode.
+The dashboard shows every active session — name, how long it has been running, whether it is attached, and which git worktree it lives in — refreshed every few seconds. Type a slash command at the `>` prompt; Tab autocompletes both commands and arguments (project names for `/new`, launch modes for the second argument). `Ctrl-C` or `/quit` exits.
 
-The dashboard, from top to bottom:
-
-- **Header bar** — the title, a mode badge (a red `WATCH` or a blue `PEEK` when you are looking at a pane), and a clock on the right.
-- **Active Sessions** — one row per session: a status dot (yellow when someone is attached), the session name, how long it has been running, an `(attached)` marker, and a `[worktree: project/session]` label when the session runs in its own git worktree.
-- **Status line** — shows the result of your last command for a few seconds, then settles back to a hint.
-- **Input bar** — a `>` prompt. This is where you type.
-
----
-
-## The TUI command reference
-
-Everything in the dashboard starts with `/` at the input bar. Press **Tab** to get autocomplete as you type — it completes command names, project names, launch modes, and session names, so you rarely type more than the first couple of letters.
+### Slash commands
 
 | Command | What it does |
 |---|---|
-| `/new <project[:session[:profile]]> [mode\|distro] [@branch]` | Start a new session. Fails if a session with that name already exists. |
-| `/enter <project[:session]> [mode] [@branch]` | **New + resume**: create the session if it is not running, then attach to it. If it already exists, it just attaches. |
-| `/resume <session>` | Attach to an existing session. Takes over the whole terminal; when you detach, you are back in the dashboard. |
-| `/restart <session> [mode] [@branch]` | Kill the session and recreate it (fresh state, same name). |
-| `/kill <session>` | Kill a session. Removes its session record; the checkout and any worktree on disk are left alone. |
-| `/list` | Refresh the session list now. |
-| `/peek <session>` | Take a one-shot snapshot of the session's screen and show it. Press **Esc** to close. |
-| `/watch <session>` | Live-poll the session's screen (updates about once a second). Press **Esc** to stop. |
-| `/send <session> <command>` | Send a line of keystrokes (plus Enter) to the session. |
-| `/projects` | List the projects `scorpiox-tmux` can see in the project base directories. |
-| `/clear` | Clear the screen and return to a clean dashboard. |
-| `/quit` or `/exit` | Leave `scorpiox-tmux`. |
+| `/new <project[:session]> [mode] [@branch]` | Start a new session. The session name defaults to the project name; use the `project:session` form to run a named sub-session against the same project |
+| `/enter <project[:session]> [mode] [@branch]` | Create the session if it does not exist, then attach — otherwise just attach |
+| `/resume <session>` | Attach to a running session. Detach and you are back in the dashboard |
+| `/restart <session> [mode] [@branch]` | Kill and recreate the session, preserving its worktree, directory, and active profile |
+| `/kill <session>` | Kill a session |
+| `/list` | Force a refresh of the session list |
+| `/peek <session>` | One-shot snapshot of a session's visible terminal |
+| `/watch <session>` | Live view that re-polls the terminal about once a second; press `ESC` to return to the dashboard |
+| `/send <session> <command>` | Type a command into a session (delivered as keystrokes plus Enter) |
+| `/projects` | Load and list the projects available under your configured base paths |
+| `/clear` | Clear the status line and return to the dashboard |
+| `/quit`, `/exit` | Quit the dashboard |
 
-### How the `<project[:session[:profile]]>` argument is read
+### Naming: project, session, directory
 
-- **`project`** — a directory under your project base path, or a direct path like `/tmp/scratch`, `~/work`, or `D:\work`. When you give just a project, the session is *named* after it.
-- **`:session`** — a custom session name. Use this to run several sessions on the same project. With git, each named session gets its own **worktree** so it has an isolated working copy.
-- **`:profile`** — a per-session profile name (see [Per-session model and profile](#per-session-model-and-profile)).
+`/new myapp` creates a session named `myapp` running in the `myapp` project directory. `/new myapp:fix-bug` creates a session named `fix-bug` against the same project — and because the session name differs from the project name, it gets its own **git worktree**, so two agents can work on the same repo without colliding. Worktrees land under `<project parent>/.worktrees/<project>-<session>` by default (override with `TMUX_WORKTREE_BASE`). If worktree creation fails on a git repo, the manager refuses to start rather than silently sharing the main checkout; `--allow-main` opts back in explicitly.
 
-Examples:
-
-```
-/new myapp                     session "myapp", project "myapp"
-/new myapp:fix-login           session "fix-login", project "myapp" (own worktree)
-/new myapp:fix-login:work      same, but this one session runs under the "work" profile
-/new /tmp/scratch:s1           direct directory, no worktree, session "s1"
-```
-
-Session names are normalized the way tmux itself normalizes them — dots become underscores — so the name you type is always the name the dashboard, `--list`, and the bot API will report.
-
-### The optional second argument: mode, or a distro
-
-The second word is interpreted in order:
-
-1. If it is a **launch-mode keyword** — `unshare`, `podman`, `wsl`, or `native` — it sets how the session's environment is built.
-2. Otherwise it is treated as a **distro / image name**, which means "run in `unshare` mode using that image."
-
-So `/new myapp desktopx11-latest` runs the agent in a desktop image. See [Where and how a session runs](#where-and-how-a-session-runs) for what each of these means.
-
-### The optional `@branch`
-
-Append `@branch` to select **which SCORPIOX CODE build the session deploys** (for example `/new myapp podman@main` or `/new myapp @yyjson`). Leave it off to use the default build. This is about the build *inside* the session, not a git branch of your project.
-
----
-
-## Watching a session: peek vs watch
-
-You do not always need to attach to a session to see what it is doing.
-
-- **`/peek <session>`** grabs the current contents of the pane once and displays it as a still frame. Good for "what is on the screen right now?"
-- **`/watch <session>`** keeps polling the pane about once a second, so you get a live view without taking over the terminal. The header shows a `LIVE` indicator. Press **Esc** to stop and return to the dashboard.
-
-In both views, the **Up** and **Down** arrow keys scroll the captured text, and the view auto-scrolls to the bottom so you always land on the newest output. In the headless CLI, the same operations are `--peek <session>` and `--watch <session>`, which print the pane contents to standard output (tmux captures the last screenful plus its recent scrollback).
-
-> **Peek vs attach.** Peeking and watching are read-only — they never disturb the session. `/resume` (and `/enter` when it creates) *attaches*, which gives you full interactive control but occupies the terminal until you detach.
-
----
-
-## Sending input without attaching
-
-`/send <session> <command>` types a line into the session's pane and presses Enter. It is the quickest way to answer a prompt or run a command in a running agent without giving up your own terminal.
+A target that starts with `/`, `~`, `.\`, or a drive letter is a **direct directory** — the session runs the agent in that folder exactly as it is, with no worktree created:
 
 ```bash
-/send fix-login /profile work
+/new /tmp/scratch:s1        # session "s1" in /tmp/scratch
 ```
 
-The headless equivalent is `scorpiox-tmux --send <session> <message>`, where everything after the session name is joined into one line and sent literally — no shell interpretation on the way in, Enter appended at the end.
+The `@branch` suffix selects which SCORPIOX CODE build the session downloads and runs: `/new myapp podman@main` or `/new myapp @yyjson`.
 
 ---
 
-## Starting, restarting, and stopping
+## How a session chooses where it runs
 
-- **`/new`** starts a session. If the name is already taken it tells you and does nothing — use `/restart` to replace it, or `/enter` if you just want "get me to a running session with this name."
-- **`/new` fails loudly when a repo's worktree cannot be created.** When you give a named session on a git project, it gets its own worktree; if that worktree cannot be made (a broken repo, a branch already checked out elsewhere), `scorpiox-tmux` refuses to start and tells you why, rather than silently dropping the session onto the shared main checkout. A named session that lands on main would share one working tree and one session record with any other session on that repo. Plain (non-git) folders are unaffected: they always run in place. If you genuinely want a named session on the main checkout, pass `--allow-main` on the CLI to opt in.
-- **`/enter`** is the "just get me in" command: it creates the session if needed and attaches. This is usually the command you want when you are working interactively.
-- **`/restart`** kills and recreates, in one step — the way to recover a session that has wedged, optionally switching mode or build at the same time.
-- **`/kill`** tears the session down. It removes the session's record (the small file that maps the session name to its directory), but it **never deletes your checkout or the worktree tree** — files on disk are always left alone.
+Every session runs in a **launch mode**. Pick it explicitly, or let the configured default decide:
 
-The dashboard refreshes its list automatically about every five seconds, and `/list` forces a refresh on demand.
-
----
-
-## Discovering projects
-
-`/projects` (and `scorpiox-tmux --projects`) lists the project directories `scorpiox-tmux` can start sessions in, read from the configured **project base paths**. The list also powers the autocomplete you get on the project argument of `/new` and `/enter`, so you can type the first few letters of a repo and hit **Tab**.
-
-Leave `TMUX_REMOTE_BASE` empty and the base path is **auto-detected**: `/codebases` on Unix (`C:\codebases` on Windows) first, then a `codebases` folder under your home directory. Set `TMUX_REMOTE_BASE` to point somewhere else — `:`-separated on Unix, `;`-separated on Windows. If none of those locations exist, `scorpiox-tmux` prints a clear error naming the key rather than silently finding nothing.
-
----
-
-## Where and how a session runs
-
-A session is a SCORPIOX CODE agent inside an isolated environment. Three independent choices determine exactly *where* and *how* it runs:
-
-### 1. What it runs in — the launch mode
-
-| Mode | Runs in | Typical use |
+| Mode | What it is | Notes |
 |---|---|---|
-| **`unshare`** | A `scorpiox-unshare` sandbox built from a **distro image** | The default on Linux. Light, isolated, fast to start. |
-| **`podman`** | A Podman container | Where you want standard containers and your own image. |
-| **`wsl`** | A `scorpiox-wsl` sandbox | Windows, when WSL is installed. |
-| **`native`** | Nothing — the agent runs directly on the machine | The **only** mode that works on a plain Windows or macOS box with no container runtime. |
+| `unshare` | The SCORPIOX CODE native container runtime, `scorpiox-unshare` | Default on Linux. The second argument can also be an image name (for example `/new myapp desktopx11-latest`), which selects this mode with that image |
+| `podman` | A podman container | Image, registry, TLS, and extra arguments all come from `TMUX_PODMAN_*` keys |
+| `wsl` | A WSL distro | Windows; distro from the second argument or `TMUX_DEFAULT_DISTRO` |
+| `native` | No container at all — the agent just runs in the project directory | The default on plain Windows and macOS, where namespaces and WSL may not exist |
 
-The default launch mode comes from `TMUX_LAUNCH_MODE`. On plain Windows and macOS the default is forced to `native` (there is no `scorpiox-unshare` there), unless you explicitly ask for a container.
+The default comes from `TMUX_LAUNCH_MODE` in `scorpiox-env.txt`; on Windows and macOS a shipped `unshare` default is ignored in favour of `native`, because there is no `scorpiox-unshare` there. Each session is also tagged with its own name (`SCORPIOX_TMUX_SESSION`) so other tools can tell sessions apart. See [Configuration and Profiles](scorpiox-env.md) for the config file itself, and the [unshare runtime](unshare.md) page for how the default container works.
 
-### 2. Which image — the distro (for `unshare`)
-
-In `unshare` mode the environment is built from a **distro image**. The two you are most likely to touch:
-
-- **`agentcore-latest`** — headless, the default. No desktop.
-- **`desktopx11-latest`** — adds a full desktop (Xvfb, XFCE, VNC, Chrome) for when the agent needs a GUI.
-
-Pick the default image for a machine, or override it per session:
-
-```bash
-/new myapp desktopx11-latest          # one session, with a desktop
-# or make it the machine default in scorpiox-env.txt:
-TMUX_DEFAULT_DISTRO=desktopx11-latest
-```
-
-Any image name is passed through exactly as you typed it, and a path to a local rootfs archive works too.
-
-### 3. Where it runs — local or remote
-
-`TMUX_MODE` decides whether sessions run **on this machine** (`local`) or **on a remote host over SSH** (`remote`, using `TMUX_REMOTE_HOST`). Everything else — the dashboard, the commands, the list — works the same either way; you are just driving the agents on the other box. Worktree creation, project discovery, and existence checks all happen over SSH in remote mode.
-
-> **Under the hood:** sessions are tracked through a pluggable backend — the classic `tmux` command line, or SCORPIOX CODE's own multiplexer (`sxmux`). `TMUX_BACKEND` selects it, or leave it to auto-detect. Windows always uses `sxmux` because there is no `tmux` binary. You do not need to think about this; it is only why the tool is called `scorpiox-tmux` but also works where tmux does not exist.
-
-### Per-session model and profile
-
-Two more per-session switches, both optional:
-
-- **Model** — the CLI flags `-m` / `--model opus|sonnet|haiku` (on `--new`, `--restart`, and `--enter`) set the model for that one session.
-- **Profile** — the third `:` segment of the target, `project:session:profile`, runs just that session under a named profile. The name is validated up front — an unknown profile is refused rather than silently falling back to your default. This is the same profile system as the rest of SCORPIOX CODE; see [Configuration and Profiles](scorpiox-env.md) for how profiles cascade and how `/use` vs `/profile` differ.
+Sessions run **locally or over SSH**. With `TMUX_MODE=remote` and `TMUX_REMOTE_HOST` set, session commands execute on the remote machine — the dashboard works fine from a laptop or a phone over SSH. `TMUX_MODE=local` (the other supported value) keeps everything on this machine.
 
 ---
 
-## The headless CLI
+## Two backends, one interface
 
-Every dashboard operation has a CLI form. The most common:
+The manager talks to a session backend, and there are two:
+
+- **`sxmux`** — the native SCORPIOX CODE multiplexer (`scorpiox-multiplexer`). Cross-platform, including Windows, where it is the only backend.
+- **`tmux`** — the classic tmux binary, on Unix.
+
+Selection is automatic: on Windows it is always `sxmux`; on Unix, the backend is whatever `TMUX_BACKEND` says, then `sxmux` if `TMUX_MODE=local`, then `tmux` if it is installed, and `sxmux` otherwise. Every dashboard command, CLI flag, and automation hook works identically on either backend.
+
+---
+
+## The CLI: same powers, no screen
+
+Every dashboard capability has a headless equivalent — perfect for scripts, cron, SSH one-liners, and other agents driving agents:
 
 ```bash
 scorpiox-tmux --list [--output-json]              # list sessions
-scorpiox-tmux --projects                          # list startable projects
-scorpiox-tmux --new <project|/dir> [--mode M] [--branch B] [--name S] [-m MODEL] [--allow-main]
-scorpiox-tmux --enter <project> [--mode M] [--branch B] [--name S]
+scorpiox-tmux --new <project> [--mode M] [--branch B] [--name S]   # start
+scorpiox-tmux --enter <project> [--mode M]        # start or resume, then attach
 scorpiox-tmux --resume <session>                  # attach
-scorpiox-tmux --restart <session> [--mode M] [--branch B]
-scorpiox-tmux --kill <session>
+scorpiox-tmux --restart <session> [--mode M]      # kill + recreate
+scorpiox-tmux --kill <session>                    # kill
 scorpiox-tmux --peek <session> [--output-json]    # one-shot screen capture
-scorpiox-tmux --watch <session> [--output-json]   # full pane capture
-scorpiox-tmux --send <session> <message>
-scorpiox-tmux --help
+scorpiox-tmux --watch <session>                   # full pane with scrollback
+scorpiox-tmux --send <session> <message>          # type into a session
+scorpiox-tmux --projects                          # list available projects
 ```
 
-`--output-json` on `--list`, `--peek`, and `--watch` gives machine-readable output. For `--list`, each session carries `name`, `created` (Unix timestamp), `attached`, and — whenever the session's directory is known — `worktree` (the session's working directory, for every kind of session), `kind` (`worktree`, `direct`, or `main`), and `profile` when one is active. A missing session on `--peek`/`--watch` JSON answers `{"error":"session not found",...}`.
+Notes that matter in practice:
 
-### Session naming from the CLI
+- `--new myapp --name fix-bug` is the CLI spelling of `/new myapp:fix-bug` — a named sub-session gets its own worktree.
+- `-m/--model` sets the AI model for the session (for example `-m sonnet`).
+- `--peek`/`--watch` take `--output-json` for machine-readable output.
+- Dots in session names become underscores automatically (tmux does the same), so name lookups stay consistent.
+
+### Running an arbitrary command in a session
+
+`--new` doubles as a job runner: give it a name and a `--cmd`, and the manager creates a session that runs your command:
 
 ```bash
-scorpiox-tmux --new myapp --name fix-login     # project + custom session name
-scorpiox-tmux --new /tmp/scratch               # any folder; session named "scratch"
-scorpiox-tmux --new ~/work --name w1
-scorpiox-tmux --new D:\work\app                # Windows path, used as-is
+scorpiox-tmux --new myjob --cmd "cd ~/proj && make test" \
+  --env KEY=VALUE --on-exit keep --wait --timeout 600 --output-json
 ```
 
-A direct directory (anything starting with `/`, `~`, `./`, or a drive letter) is used exactly as it is — no worktree is created, even if the folder is not a git repo. The session is still recorded so `--list` and the bot API can find where it lives.
+- `--env KEY=VALUE` (repeatable) exports variables before the command runs.
+- `--on-exit keep|kill|banner` decides what happens when the command finishes: drop to a shell (keep, the default), kill the session (kill), or print a finish banner with the exit time and then drop to a shell (banner).
+- `--wait` blocks until the command finishes — with `--timeout N` bounding how long.
+- `--harness NAME` tags the session so automation can find it by harness name.
 
-When a named session's worktree is created, `scorpiox-tmux` picks up the latest `main` and makes a fresh branch for the session. If you later re-run a task name whose worktree was cleaned up, the leftover branch is **reused** rather than treated as an error — exactly what you want when requeueing a past task. A branch that is still checked out in another live worktree is the real collision, and that is what the loud abort above is for.
-
-### Running a one-off command: `--cmd`
-
-For automation, `--new` can run an arbitrary command instead of launching the interactive agent, and report back when it finishes:
-
-```bash
-scorpiox-tmux --new work --name job \
-  --cmd "make build" \
-  --env CI=true \
-  --on-exit keep \
-  --harness codex \
-  --wait --timeout 600 --output-json
-```
-
-- `--cmd "<command>"` — run this command in the session instead of the interactive agent.
-- `--env KEY=VALUE` — set an environment variable (repeatable).
-- `--on-exit keep|kill|banner` — what happens when the command finishes: leave the session alive at a shell prompt (default), auto-kill it, or print a finish banner (with the command's exit code and a UTC timestamp) before dropping to a shell.
-- `--harness NAME` — tag the session (for example `codex`) so tooling can tell what kind of agent is running in it; the tag is cleared when the command exits. Names are 1–32 characters of letters, digits, `_`, or `-`.
-- `--wait` — block until the command finishes and print its exit code (times out with code 124).
-- `--timeout <seconds>` — maximum runtime; with `--wait` it stops waiting, without `--wait` it leaves a background watchdog behind that kills the session when the time is up.
-- `--output-json` — machine-readable result, including the exit code and whether it timed out.
-
-A `--cmd` session whose command starts with `cd <dir>` records that directory, so bot-API lookups by session name resolve for it the same way they do for any other session.
-
-This is the surface scripts and other agents use to drive a worker session and get a structured answer back.
+This is the hook SCORPIOX BOT and other automation use to launch and supervise agent work; see the [SCORPIOX BOT](scorpiox-bot.md) page for the fleet view built on top of the same sessions.
 
 ---
 
-## Keys in the dashboard
+## Configuration reference
 
-| Key | Effect |
+Everything above is driven by `TMUX_` keys in `scorpiox-env.txt` (all optional — unset means the shipped default):
+
+| Key | Purpose |
 |---|---|
-| **Tab** | Show / accept autocomplete (commands, projects, modes, session names). |
-| **Up / Down** | Move through the autocomplete popup; or scroll the pane in peek/watch. |
-| **Enter** | Run the command you typed. |
-| **Left / Right / Home / End** | Move the cursor in the input. |
-| **Backspace / Delete** | Edit the input. |
-| **Esc** | Dismiss the autocomplete popup; or leave peek/watch and return to the dashboard. |
-| **Ctrl-C** | Quit `scorpiox-tmux`. |
+| `TMUX_MODE` | `local` or `remote` (default) — where sessions execute |
+| `TMUX_REMOTE_HOST` | SSH target when running in remote mode |
+| `TMUX_REMOTE_BASE` | Where project repositories live (semicolon-separated for several roots) |
+| `TMUX_WORKTREE_BASE` | Where session worktrees are created |
+| `TMUX_BACKEND` | Force `tmux` or `sxmux` (Unix only; ignored on Windows) |
+| `TMUX_LAUNCH_MODE` | Default launch mode: `unshare`, `podman`, `wsl`, or `native` |
+| `TMUX_DEFAULT_DISTRO` | Default distro/image for `unshare` and `wsl` modes |
+| `TMUX_PODMAN_IMAGE`, `TMUX_PODMAN_REGISTRY`, `TMUX_PODMAN_TLS_VERIFY`, `TMUX_PODMAN_VOLUME_MOUNT`, `TMUX_PODMAN_EXTRA_ARGS` | Podman image plumbing |
+| `TMUX_BIND_HOST_BINS`, `TMUX_BIND_USER_CONFIG`, `TMUX_BIND_TOOLS`, `TMUX_TOOLS_PATH` | What gets bind-mounted into containers |
+| `SXMUX_RUNTIME_DIR` | Session registry directory for the `sxmux` backend — must be machine-wide on Windows, since a per-logon temp dir makes sessions invisible to services |
 
-The input bar hints that you can start anything with `/` — and the autocomplete will fill in the rest.
-
----
-
-## Configuration
-
-`scorpiox-tmux` reads its settings from the same `scorpiox-env.txt` cascade as the rest of SCORPIOX CODE (see [Configuration and Profiles](scorpiox-env.md) for tiers, precedence, and profiles). The keys that matter for it all start with `TMUX_`:
-
-| Key | Meaning |
-|---|---|
-| `TMUX_MODE` | `local` or `remote` — run sessions on this machine or over SSH. |
-| `TMUX_REMOTE_HOST` | The SSH host, when `TMUX_MODE=remote`. |
-| `TMUX_REMOTE_BASE` | Where projects live. `:`-separated on Unix, `;`-separated on Windows. Empty = auto-detect (`/codebases` then `~/codebases`; `C:\codebases` then `%USERPROFILE%\codebases` on Windows). |
-| `TMUX_WORKTREE_BASE` | Where per-session git worktrees are created. Default: in a `.worktrees` folder beside the repo. |
-| `TMUX_BACKEND` | `tmux` or `sxmux` (or auto-detect). |
-| `TMUX_LAUNCH_MODE` | Default launch mode: `unshare`, `podman`, `wsl`, or `native`. |
-| `TMUX_DEFAULT_DISTRO` | Default `unshare` image. `agentcore-latest` (headless) or `desktopx11-latest` (desktop). |
-| `TMUX_PODMAN_*` | Registry, image, TLS, volume mount, and extra args for `podman` sessions. |
-| `TMUX_UNSHARE_*` | Extra args, network mode (`host` to share host networking), and volume mount for `unshare` sessions. |
-| `TMUX_BIND_HOST_BINS` | Bind the host's SCORPIOX CODE binaries into the session instead of re-downloading (default on). |
-| `TMUX_BIND_USER_CONFIG` | Bind your host agent config into the session read-only (default on). |
-| `TMUX_BIND_TOOLS` + `TMUX_TOOLS_PATH` | Expose a host tool directory inside the session at `/mnt/apps` (off by default). |
-| `TMUX_GUI_*` | Desktop/VNC publishing for `desktopx11-latest` sessions (off by default). |
-| `SXMUX_RUNTIME_DIR` | Where `sxmux` session state lives. Must be machine-wide if a service also needs to see the sessions. |
-
-A minimal `scorpiox-env.txt` for a local machine:
-
-```ini
-TMUX_MODE=local
-TMUX_LAUNCH_MODE=unshare
-TMUX_DEFAULT_DISTRO=agentcore-latest
-```
-
-Everything else falls back to safe defaults. Check what a machine is actually using with `scorpiox-config --json`.
-
-### Windows notes
-
-- `TMUX_REMOTE_BASE` is auto-detected too (`C:\codebases`, then `%USERPROFILE%\codebases`), so you only need to set it when your repos live elsewhere. Set it in `%LOCALAPPDATA%\scorpiox\scorpiox-env.txt` (e.g. `TMUX_REMOTE_BASE=D:\Workspace`) or with `setx TMUX_REMOTE_BASE D:\Workspace`, then relaunch. If no candidate location exists, `--projects` is empty and startup prints an error naming the key.
-- Set `SXMUX_RUNTIME_DIR` to a **machine-wide** directory such as `C:\ProgramData\sxmux` if a Windows service (which has no user profile) must see sessions created from your desktop logon — the default temp location is per-logon, so the two halves would otherwise not see the same sessions.
-- `native` is the launch mode you can rely on there; the agent binary is located by absolute path so it works even when the session's shell has no user PATH.
+On Windows, the effective value of every setting is visible with `scorpiox-config --json`.
 
 ---
 
-## Desktop sessions (optional)
+## Related pages
 
-If you pick a desktop image for a session — `/new myapp desktopx11-latest` — the agent gets a full graphical desktop. Two settings control the extras:
-
-- `TMUX_GUI_FOREGROUND=1` (default) keeps the agent in the foreground of the pane so its output actually appears; leave it on.
-- `TMUX_GUI_VNC_PORT=<port>` publishes the desktop's VNC port so you can watch it with a VNC viewer. The first free port at or above the one you set is used, so parallel sessions do not collide. `TMUX_GUI_VNC_BIND=127.0.0.1` keeps the desktop on loopback only — strongly recommended, because these images run VNC with no password; reach it from elsewhere with an SSH tunnel (`ssh -L 6901:127.0.0.1:6901 user@host`).
-
----
-
-## A typical workflow
-
-```bash
-scorpiox-tmux                          # open Mission Control
-/new myapp:fix-login                   # start a session on a private worktree
-/watch fix-login                       # watch it work (Esc to stop)
-/send fix-login /profile work          # nudge it without attaching
-/enter myapp:fix-login                 # ...or just jump in when it needs you
-/restart fix-login                     # ...and recover it if it wedges
-/kill fix-login                        # clean up when it is done
-```
-
-The headless versions of the same steps are `--new`, `--watch`, `--send`, `--enter`, `--restart`, and `--kill`.
-
----
-
-## Gotchas
-
-- **`/new` refuses duplicate names.** If a session with that name exists you get an error, not a silent replacement. Use `/restart` to replace it, or `/enter` to simply get to it.
-- **`/resume` and `/enter` take over the terminal.** They attach to the session; you are back in the dashboard only when you detach. Use `/peek` or `/watch` if you just want to look.
-- **`/kill` never deletes files.** It removes the session record and kills the process; the checkout and any worktree stay on disk for you to reuse or clean up yourself.
-- **`@branch` is not a git branch.** It selects the SCORPIOX CODE build deployed into the session.
-- **The model flag is `-m` / `--model` on the CLI**, and only on `--new`, `--restart`, and `--enter` — not on `--resume`, which just attaches to what is already running.
-- **`TMUX_REMOTE_BASE` is optional everywhere.** Empty means auto-detect: `/codebases` then `~/codebases` (`C:\codebases` then `%USERPROFILE%\codebases` on Windows). If none exists, `--projects` is empty and an error naming the key is printed.
-- **`peek` and `watch` are read-only.** They capture the pane; they never send anything. Only `/send` (and `--send`) write to a session.
-- **Sessions survive service restarts on Linux.** When the first session of a batch is started from inside a system service, the session host is deliberately placed outside that service's control group, so restarting the service does not kill every running agent. Set `SCORPIOX_TMUX_NO_CGROUP_ESCAPE=1` if you want the old behavior.
-
----
-
-## Related
-
-- [Configuration and Profiles](scorpiox-env.md)
-- [Remote Agent Control and Fleet Management with SCORPIOX BOT](scorpiox-bot.md)
-- [Scheduled Callbacks and Autonomous Agent Loops](callbacks.md)
+- [Configuration and Profiles](scorpiox-env.md) — the `scorpiox-env.txt` cascade and named profiles a session can be started with.
+- [Native Linux Container Runtime](unshare.md) — the `scorpiox-unshare` runtime that powers the default `unshare` launch mode.
+- [SCORPIOX BOT](scorpiox-bot.md) — turning these sessions into a remotely controllable fleet over HTTP.
+- [MCP](mcp.md) — connecting SCORPIOX CODE to remote tool servers.

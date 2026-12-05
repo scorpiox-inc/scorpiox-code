@@ -1,152 +1,183 @@
 # Deterministic File Editing & Developer Autonomy in SCORPIOX CODE
 
-Most AI coding tools make one of two bad bets. They either hand the model a **fuzzy search-and-replace block** and hope the surrounding context matches byte-for-byte, or they force a **full-file rewrite** and let the model retype the entire file, drifting on whitespace, comments, and formatting it never meant to touch. Both paths fail the same way: the edit you *intended* is not the edit that *lands*, and you find out only when the diff is wrong.
+Every agent harness has to solve the same problem: an LLM decided that lines 55 to 57 of `src/main.c` need changing — how does that decision actually land in the file, reliably? Almost every harness answers with a **fuzzy abstraction**: a search/replace block that must guess which lines you meant, a unified diff that breaks when the file changed by one line, or a whole-file rewrite that silently normalizes your encoding and line endings. When the fuzzy match fails, the agent burns a turn regenerating the block and hoping.
 
-SCORPIOX CODE takes a different position: **give the agent exact, deterministic line ranges — and never lock you out of doing it your way.** This page explains how the editing model works, what "deterministic" actually means in practice, and why you are never trapped in a proprietary sandbox.
+SCORPIOX CODE takes the opposite approach: **deterministic, line-addressed editing.** You read a file with line numbers, you write a small replacements file that says exactly which line ranges to replace, delete, or insert, and you apply it. There is no guessing, no context-matching, no "did I quote the old text exactly?" — the line numbers are the contract, and the file on disk is the source of truth.
 
-Docs for SCORPIOX CODE @ `b978da9`.
+And the part that matters most: **nothing is forced.** These tools are the high-precision options the agent reaches for first. Your `sed`, your `awk`, your `perl -pi`, your Python scripts, your editor, your `git apply` — they all keep working. No sandbox, no locked tool list, no "the only way to touch this file is through our API."
 
----
+Docs for SCORPIOX CODE @ `655c38f`.
 
-## The problem with "clever" edit formats
-
-The dominant approaches in other harnesses each have a known failure mode:
-
-| Approach | How it works | Where it breaks |
-|----------|--------------|-----------------|
-| Fuzzy search-and-replace block | Model emits a "context + replacement" snippet; tool finds the context and swaps it | Fails when surrounding context drifts — a renamed variable, a reformatted line, a comment tweak — because the match no longer lines up |
-| Unified diff / patch | Model produces a `@@` hunk with line numbers | Breaks the moment the line numbers or context are off by one; the patch is rejected or misapplied |
-| Full-file overwrite | Model rewrites the entire file | Silently drops formatting, blank lines, and unrelated code it did not mean to change; unscalable past a few hundred lines |
-| Proprietary "apply" model | Vendor model regenerates the file from a prompt | Non-deterministic, opaque, and you cannot audit exactly what changed line-by-line |
-
-The common thread: the *edit boundary is implicit*. The model has to *infer* where its change starts and ends from prose context, and every inference is a place it can be wrong.
-
-SCORPIOX CODE makes the boundary **explicit and numeric**. An agent does not guess "around the function I was looking at." It says: *replace lines 55 through 57.* That is a coordinate, not a guess.
+> **The whole idea in one line:** read a file to get real line numbers, describe the edit as `LINE start-end` blocks in a plain-text replacements file, apply it with one command, and see the exact changed lines printed back instantly — with your encoding, BOM, and line endings preserved byte for byte.
 
 ---
 
-## Full control: deterministic line ranges
+## Why fuzzy editing is a trap
 
-The core primitive is a numbered line range. The workflow is three steps, and every step is inspectable before it commits:
+Most harnesses edit files through one of three fragile mechanisms:
 
-1. **Read with line numbers.** `scorpiox-readfile` prints every line prefixed with its exact line number, so the agent (and you) see the real coordinates in the file rather than an abstract context window.
-   ```bash
-   scorpiox-readfile src/main.c 50 80
-   # 50: void handle_request(req) {
-   # 51:     if (ptr == NULL) {
-   # ...
-   ```
-2. **Write the edit as a small, reviewable replacements file.** Each block names a `LINE <start>-<end>` range and the new content. You can open this file and read exactly what is about to happen.
-   ```
-   LINE 55-57
-   if (ptr == NULL) {
-       return -1;
-   }
-   END
-   ```
-3. **Apply and verify in one shot.** `scorpiox-editfile` applies the change and prints back the changed region with context.
-   ```bash
-   scorpiox-editfile src/main.c /tmp/sx_edit_fix_null_check.txt --verify 2
-   ```
+| Mechanism | Where you see it | Why it is fragile |
+|-----------|-----------------|------------------|
+| **Fuzzy search/replace blocks** | Claude Code (`Edit`), Hermes, OpenCode | The old text must match the file exactly, or the harness does a fuzzy context match that can land on the *wrong* lines or fail entirely. The agent then regenerates the block and retries — burning tokens and turns on a round-trip that a line number would have avoided. |
+| **Unified diffs** | Aider (`udiff` format), Cursor, OpenCode patches | A diff encodes context lines. If the file changed at all — one line above your target — the diff no longer applies. The agent must regenerate, and in a long session where the file keeps changing, that is a constant tax. |
+| **Whole-file overwrite** | Aider (`wholefile`), Claude Code (`Write`) | The model re-emits the entire file. Any line it "forgets" or re-words is lost, and the write pipeline can normalize your BOM, your UTF-16, your CRLF endings — changes the model never made. |
 
-The three operations map to the range arithmetic, and all three are unambiguous:
-
-| Operation | How | What it does |
-|-----------|-----|--------------|
-| **Replace** a range | `LINE 5-7` + new content + `END` | Overwrites lines 5 through 7 with the new content |
-| **Delete** a range | `LINE 5-7` + `END` (empty block) | Removes lines 5 through 7 |
-| **Insert** before line N | `LINE N-(N-1)` + new content + `END` | Starts past the end (start > end), so it inserts before line N |
-
-### Why "deterministic" is doing real work here
-
-- **Line numbers always refer to the original file.** Edits are applied **bottom-up** (highest line number first), so an earlier range is never shifted by a later insertion or replacement. There is no "the line number has now moved, so the next block is wrong" class of bug.
-- **The result is verifiable before you trust it.** `--verify N` re-reads the file after the edit and prints the changed lines with `N` lines of surrounding context. If the output is not what you expected, you read again, write a new replacements file, and re-apply. You never have to *assume* the edit landed correctly.
-- **No escaping, no context matching.** Because the target is a numeric range, there is no substring to escape and no surrounding text that has to match. The failures that plague fuzzy edit formats simply have no surface to occur on.
-
-### Encoding and line-ending fidelity
-
-Files in the real world are not always plain UTF-8 with Unix line endings. SCORPIOX CODE detects the file's existing encoding and line endings on read, and writes it back unchanged:
-
-- **Encodings:** UTF-8, UTF-8 with BOM, UTF-16 LE, and UTF-16 BE.
-- **Line endings:** CRLF (Windows) and LF (Unix) are detected by dominant usage and preserved, so a Windows checkout is not silently converted to Unix and back.
-
-You are not expected to know or declare any of this. Read it, edit it, and the file comes back in the same encoding with the same line endings it started in.
+The deeper problem is not the specific format. It is that the **contract between the model and the file is implicit**: the model has to *describe* the change in prose the harness then re-interprets. SCORPIOX CODE makes the contract explicit: line numbers.
 
 ---
 
-## The tooling you get, and the tooling you are never blocked from
+## The four tools, in order
 
-SCORPIOX CODE ships a built-in `preferred-file-tools` skill that recommends a small, high-precision set of utilities:
+The built-in **preferred-file-tools** skill tells the agent to work in this loop. Each tool is a small, predictable command:
 
-| Utility | Purpose | Replaces |
-|---------|---------|----------|
-| `scorpiox-readfile` | Read a file or a line range with exact line numbers | `cat`, `head`, `tail` |
-| `scorpiox-grep` | Recursive, encoding-aware search; auto-skips `.git`, `node_modules`, `__pycache__`, and binary files | `grep`, `find` |
-| `scorpiox-editfile` | Deterministic line-range edits with `--verify` | `patch`, `sed`, `awk` |
-| `CreateFile` | Write the small, uniquely-named replacements file | — |
+| Tool | Job | Replaces |
+|------|-----|----------|
+| `scorpiox-readfile` | Read a file (or a line range) with every line numbered | `cat`, `head`, `tail`, `Get-Content` |
+| `scorpiox-grep` | Search files with line numbers; skips binaries, `.git`, `node_modules`, `__pycache__` | `grep`, `find`, `Select-String` |
+| `CreateFile` | Write a new file — used to stage each replacements file with a unique name | heredocs, `echo >`, `Set-Content`, here-strings |
+| `scorpiox-editfile` | Apply line-addressed edits to the target file and print back the changed lines | `patch`, `sed`, `awk`, string manipulation |
 
-These are **preferred**, not **required**. That word is the whole philosophy.
-
-The moment a harness says "you *must* use my proprietary edit tool and nothing else," it has quietly reduced your leverage. You can no longer use the editor, the shell command, or the native utility you already trust — even when your tool would do the job better. You are now inside a sandbox defined by one vendor's abstraction, and every task routes through a format you cannot fully control or audit.
-
-SCORPIOX CODE does not do that:
-
-- **Standard tools always work.** `sed`, `awk`, `patch`, `git apply`, your editor of choice — all remain available. Nothing is disabled.
-- **Direct shell commands always work.** If the deterministic line-range tool is the right fit, use it. If a one-liner is, use the one-liner. The agent and you decide per task.
-- **Native utilities always work.** The preferred tools are cross-platform, dependency-free, and inspectable.
-
-The high-precision tools are an *option that is good at a specific job*. They are not a cage. You keep full control, and the agent keeps full control — without either of you being forced into a lock-in the vendor can tighten later.
-
----
-
-## How this compares to the other harnesses
-
-| Harness | Editing model | What the developer is locked into |
-|---------|---------------|-----------------------------------|
-| **SCORPIOX CODE** | Deterministic numeric line ranges + `--verify`; standard tools always available | Nothing. Preferred tools are optional, not enforced |
-| **Claude Code** | Fuzzy search-and-replace `Edit` tool that requires surrounding context to match | A proprietary edit format whose context must match byte-for-byte; raw shell is possible, but the model is steered toward the built-in tool |
-| **OpenCode** | Built-in edit/patch primitives with fuzzy matching | A vendor-defined edit abstraction over your files |
-| **Aider** | Unified diff or whole-file edit formats (model-configurable) | A diff/whole-file format that must regenerate correctly, or the change is lost |
-| **Cursor** | Proprietary apply model that regenerates file content | A black-box "apply" you cannot audit line-by-line |
-| **Pi / Hermes** | Harness-specific edit primitives | Each vendor's own editing sandbox |
-
-The pattern across the others: the edit boundary is implicit, the format is proprietary, and the tooling is designed to be the *only* path. SCORPIOX CODE inverts that — explicit numeric boundaries, a plain-text replacements file you can read, a verification step, and no lock-in on any of it.
-
----
-
-## The workflow, end to end
+### 1. `scorpiox-readfile` — get the ground truth
 
 ```bash
-# 1. Read the exact lines you need, with their real line numbers
-scorpiox-readfile src/main.c 50 80
-
-# 2. Write the edit to a uniquely-named replacements file (via CreateFile)
-#    /tmp/sx_edit_fix_null_check.txt:
-#        LINE 55-57
-#        if (ptr == NULL) {
-#            return -1;
-#        }
-#        END
-
-# 3. Apply and verify in one step
-scorpiox-editfile src/main.c /tmp/sx_edit_fix_null_check.txt --verify 2
-
-# 4. If verify looks wrong: read again, write a new file with a new name, re-apply.
+scorpiox-readfile src/main.c            # whole file, numbered
+scorpiox-readfile src/main.c 50 80      # just lines 50-80
 ```
 
-A few practical notes:
+Output is exactly what you see:
 
-- **Multiple blocks in one file.** One replacements file can contain several `LINE ... END` blocks. They are applied bottom-up, so all coordinates stay valid.
-- **Always read before you edit.** The line numbers in your replacements file must match what `scorpiox-readfile` showed you. Reading first is what makes the range deterministic.
-- **Unique filenames per edit.** Give each replacements file its own descriptive name. There is no reason to reuse or delete previous ones.
+```
+50:  if (ptr == NULL) {
+51:      log("missing ptr");
+52:  }
+53:  do_work(ptr);
+```
+
+Handles **UTF-8, UTF-8 BOM, UTF-16 LE, UTF-16 BE** transparently — a UTF-16 file prints as readable numbered lines, not as garbage between every character. Those line numbers are the coordinates you will use for the edit, so there is no second source of truth to drift from.
+
+### 2. `scorpiox-grep` — find the right lines fast
+
+```bash
+scorpiox-grep -rn "TODO" src/                 # recursive, line numbers
+scorpiox-grep -ri --include "*.c" "retry" .   # case-insensitive, filtered
+scorpiox-grep -rnE -C 3 "error|warn" src/     # regex with context lines
+```
+
+Same output shape as `scorpiox-readfile`: `path:lineno: content`, so the line number you find is the line number you edit.
+
+### 3. `CreateFile` — stage the replacements file
+
+The edit itself is described in a plain-text file. The agent writes it with the built-in `CreateFile` tool, giving each one a unique, descriptive name:
+
+```
+/tmp/sx_edit_fix_null_check.txt
+```
+
+```
+LINE 50-52
+if (ptr == NULL) {
+    return -1;
+}
+END
+```
+
+Plain text, no escaping rules, no quotes to fight. Binary characters, tabs, long lines, multi-line content — all fine, because nothing is being quoted through a shell or a template engine. `CreateFile` refuses to overwrite an existing file (it parks the content in a temp file instead), so a stale replacements file can never silently clobber a new one.
+
+### 4. `scorpiox-editfile` — apply and verify in one step
+
+```bash
+scorpiox-editfile src/main.c /tmp/sx_edit_fix_null_check.txt --verify 2
+```
+
+That single command does two things: applies the edit, then **re-reads the file from disk** and prints back the changed region plus 2 lines of context on each side (`--verify 2`), in the same numbered format as `scorpiox-readfile`. You are not being told the edit was applied — you are seeing the actual bytes that are now in the file.
 
 ---
 
-## TL;DR
+## The `LINE start-end` format
 
-- **Deterministic line ranges, not fuzzy matching.** Edits name explicit `LINE start-end` coordinates applied bottom-up, so ranges never drift and line numbers always mean what you think they mean.
-- **Inspectable and verifiable.** The edit is a plain-text replacements file you can read, and `--verify` prints the changed lines back to you before you trust the result.
-- **Encoding and line endings preserved** — UTF-8, UTF-8 BOM, UTF-16 LE/BE, CRLF and LF, automatically.
-- **True autonomy, not lock-in.** The high-precision tools are *preferred*, never *forced*. Standard tools, direct shell commands, and native utilities always work — no proprietary sandbox, no vendor-defined edit format you cannot audit or escape.
+Three operations, all expressed with line ranges against the **original** file:
 
-You get precise, deterministic control over every edit — and you keep the right to do it any way you want.
+| Operation | Syntax | Effect |
+|-----------|--------|--------|
+| **Replace** | `LINE 50-52` + new content + `END` | Lines 50-52 are replaced with the new content |
+| **Delete** | `LINE 50-52` + `END` (no content) | Lines 50-52 are removed |
+| **Insert** | `LINE 53-52` + new content + `END` (start > end) | New content is inserted **before** line 53 |
+
+Two properties make this deterministic:
+
+- **Bottom-up application.** Blocks are applied from the highest line number down, so every line number in the replacements file refers to the original file, even when you describe ten edits in one file. There is no "but that edit shifted the line numbers" problem — a whole batch of edits is safe in one command.
+- **No context matching.** There is nothing to match. `LINE 50-52` means lines 50 through 52, full stop. If the line numbers are wrong, you will see it in the `--verify` output on the same command, not in a diff a minute later.
+
+A single replacements file can carry many blocks, so a multi-region change (fix a header, add a log line, delete a dead block) is one `scorpiox-editfile` call.
+
+---
+
+## Encoding and line endings: preserved, not normalized
+
+Files in the real world are not always UTF-8 with LF endings. `scorpiox-editfile` detects the target file's encoding and line endings and writes the result back in the same form:
+
+| Preserved | What it means for you |
+|-----------|----------------------|
+| **UTF-8** | Default; unchanged |
+| **UTF-8 with BOM** | BOM stays at the front of the file |
+| **UTF-16 LE / UTF-16 BE** | A UTF-16 file stays UTF-16 after the edit |
+| **CRLF vs. LF** | A Windows line-ending file keeps CRLF; a Unix file keeps LF |
+
+Whole-file overwrite tools cannot promise any of that — the model re-emits text and the pipeline decides what it becomes. Here the guarantee is mechanical: the new content is written in the file's existing representation.
+
+---
+
+## The complete workflow
+
+The recommended loop, and the one the built-in skill trains the agent to follow:
+
+1. **Find**: `scorpiox-grep -rn "pattern" path/` — get the line numbers.
+2. **Read**: `scorpiox-readfile path/file.c 50 80` — confirm the exact lines.
+3. **Stage**: `CreateFile` writes the replacements file (unique name, e.g. `/tmp/sx_edit_fix_header.txt`).
+4. **Apply and verify**: `scorpiox-editfile path/file.c /tmp/sx_edit_fix_header.txt --verify 2` — edit and see the result in one step.
+5. **If the verify output looks wrong**, go back to step 2 with the new line numbers and stage a fresh replacements file. You never have to guess why a fuzzy match failed, because there is no fuzzy match to fail.
+
+---
+
+## Developer autonomy: preferred, never required
+
+"Preferred file tools" is the name for a reason. The skill steers the agent toward the tools above because they are the most reliable options — numbered reads, encoding-safe edits, verifiable results. But they are **options, not a lockdown**:
+
+- **Standard tools always work.** `sed`, `awk`, `perl`, `patch`, `git apply`, `python`, `node`, PowerShell — all of them can still read and write your files. Nothing in SCORPIOX CODE intercepts or restricts them.
+- **Direct shell access is untouched.** Pipes, here-docs, `dd`, your build system, your formatters, your linters — the ordinary shell of your machine behaves exactly as it does without an agent in the loop.
+- **Your editor is still your editor.** SCORPIOX CODE edits files on disk like any other program. Open the file in your IDE, review the change, keep it or roll it back with your normal tools.
+- **You choose the workflow.** If your project has a strict `patch`-based review process, keep using it. If your CI expects a specific diff format, produce it. The agent has a precise tool *and* the full toolbox of the machine.
+
+Contrast that with harnesses that route every file access through a curated tool list, where the supported way to edit is the only way. In SCORPIOX CODE the precision tools exist to make the common case bulletproof — and every uncommon case falls back to a tool you already know, on your terms.
+
+---
+
+## How the alternatives compare
+
+Mechanisms differ across harnesses; the table summarizes the editing contract each one gives your agent and your workflow.
+
+| Harness | Editing mechanism | What it constrains |
+|---------|-------------------|--------------------|
+| **Claude Code** | `Edit` (fuzzy search/replace with context) and `Write` (whole file) | The old text must be quoted to match; on mismatch the tool retries or fails. No line-addressed editing. |
+| **OpenCode** | Edit/patch tools built on fuzzy matching | Same class of fragility as above: description-based matching, not line-based. |
+| **Aider** | Configurable edit formats: `wholefile`, `udiff` (unified diff), `search/replace` blocks | You pick one format and live with its failure mode; unified diffs break on any unrelated change above the edit site; whole-file rewrites can normalize encoding and endings. |
+| **Cursor** | Model generates a unified diff applied by the IDE | Editing is coupled to the Cursor editor; the diff must still re-match context lines to apply. |
+| **Pi** | Minimal edit tooling | Simpler still, but still text-matching based rather than line-addressed. |
+| **Hermes** | Fuzzy search/replace blocks | Context matching; wrong-line and no-match failures are handled by regeneration. |
+| **SCORPIOX CODE** | `scorpiox-editfile` with `LINE start-end` ranges + `--verify` readback | Nothing: line ranges are exact; verification is built in; encoding/endings preserved; and every standard tool remains available alongside. |
+
+The honest framing: fuzzy formats can work — for the easy files, on the easy days. The point of SCORPIOX CODE is that the hard cases (UTF-16 files, CRLF files, multi-region edits, files that changed a minute ago) stop being a gamble. And when a format is not right for you at all, you are never trapped: the shell is always open.
+
+---
+
+## Tips
+
+- **Always read before you edit.** The line numbers in your replacements file must come from a `scorpiox-readfile` of the current file. If the file changed, re-read.
+- **Give each replacements file a unique name** (`/tmp/sx_edit_fix_header.txt`, `/tmp/sx_edit_add_logging.txt`) and never reuse old ones. `CreateFile` protects you from overwriting, and a fresh name makes your edit history inspectable.
+- **Always pass `--verify`** — `scorpiox-editfile target reps.txt --verify 2` gives you the edit and its proof in one command. The default `--verify 0` prints the changed lines exactly; the boundary count adds context.
+- **Batch related edits into one replacements file.** Because application is bottom-up, many blocks in one file are as safe as one.
+- **Trust the disk.** `--verify` output is generated by re-reading the written file, so it shows what is actually on disk, not what the tool believed it wrote.
+
+---
+
+*Docs for SCORPIOX CODE @ `655c38f` — deterministic line-based editing, full tool freedom, zero fuzzy matches.*
