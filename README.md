@@ -86,6 +86,7 @@ Extended guides:
 | [docs/identity-headers.md](docs/identity-headers.md) | Session identity headers |
 | [docs/sub-agents.md](docs/sub-agents.md) | Sub-agents and agent swarms |
 | [docs/scorpiox-server.md](docs/scorpiox-server.md) | Serving sites with scorpiox-server |
+| [docs/mcp-server.md](docs/mcp-server.md) | Hosting Streamable HTTP MCP servers with scorpiox-server |
 | [docs/scorpiox-tmux.md](docs/scorpiox-tmux.md) | Managing agent sessions with scorpiox-tmux |
 | [docs/send-messages.md](docs/send-messages.md) | Sending messages to a running agent |
 | [docs/unshare.md](docs/unshare.md) | Native Linux container runtime for AI agents |
