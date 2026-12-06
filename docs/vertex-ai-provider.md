@@ -1,170 +1,156 @@
-# Enterprise Google Cloud Vertex AI in SCORPIOX CODE
+# Using Google Cloud Vertex AI via API Key
 
-You have a Google Cloud project, a billing account, and a Google Cloud API key, and you want SCORPIOX CODE to run Gemini models through **Vertex AI** — pay-per-use against your own GCP project with its own dedicated quotas. Set `PROVIDER=gemini_vertex`, put your key in `VERTEX_API_KEY`, and name the model you want with `VERTEX_MODEL`. This page walks through the publisher endpoint, the two model keys, multi-account rotation with profiles, and how to inspect the models your key can reach.
+SCORPIOX CODE connects to Google's Gemini models on **Vertex AI** with a single Google Cloud API key. Set `PROVIDER=gemini_vertex`, supply `VERTEX_API_KEY`, and pin your model with both `MODEL` and `VERTEX_MODEL` — that is the whole setup. You get direct enterprise GCP billing, dedicated quotas, and none of the consumer OAuth flows.
 
-Docs for SCORPIOX CODE @ `b978da9`.
+Docs for SCORPIOX CODE @ `6c57b09`.
+
+> **The whole idea in one line:** with `PROVIDER=gemini_vertex` and a `VERTEX_API_KEY`, every request goes to the project-less Vertex AI publisher endpoint and bills your Google Cloud account — no OAuth, no login flow, no browser.
 
 ---
 
 ## When to use this provider
 
-| Scenario | Example |
-|----------|---------|
-| **You have a Google Cloud project and billing account** | Direct GCP pay-per-use, your own quota |
-| **You want dedicated, predictable quotas** | No shared consumer-pool contention |
-| **You run multiple GCP accounts / projects** | Rotate keys per team or environment via profiles |
-| **You already hold a Google Cloud API key** | A key for the AI Platform / Vertex AI endpoint |
+| Scenario | Why the Vertex AI provider |
+|----------|---------------------------|
+| **Your organization bills through GCP** | Requests hit Vertex AI directly and count against your Google Cloud billing account, with dedicated enterprise quotas. |
+| **You want API-key auth, not OAuth** | A `VERTEX_API_KEY` is the only credential. No device-code sign-in, no token refresh, no credential files. |
+| **You need stable, per-account quotas** | Enterprise quotas are not shared with a consumer subscription; each account/key gets its own allowance. |
+| **You rotate several GCP accounts** | Named profiles (`/profile`, `/use`) swap the key and model together, mid-session, safely. |
 
-If you do **not** have a Google Cloud project or API key and instead use the free **Antigravity** subscription that ships with a Google account, use `PROVIDER=google_gemini` or `PROVIDER=google_claude` instead — see [Using Google Antigravity CLI Subscription](antigravity-provider.md).
-
-> **API key, not OAuth.** This provider authenticates with a Google Cloud API key and bills per token against your GCP billing account. It does **not** use the Antigravity OAuth sign-in and does **not** draw on the consumer subscription quota.
+If you instead sign in with a **Google/Antigravity subscription** (consumer OAuth quota, the `supergoogle-*` style allowance), that is a different provider: see the [Antigravity provider](../abaad58/en/antigravity-provider.md). The two are different billing models for overlapping models — subscription versus metered API.
 
 ---
 
-## The configuration keys
+## The headline: three keys
+
+Everything is a `KEY=VALUE` pair in the [configuration cascade](scorpiox-env.md). Put this in your user or project `scorpiox-env.txt`:
+
+```
+PROVIDER=gemini_vertex
+VERTEX_API_KEY=your-google-cloud-api-key
+MODEL=gemini-3.7-flash
+VERTEX_MODEL=gemini-3.8-flash
+```
+
+That is it. No login command, no token files.
+
+### Why set both `MODEL` and `VERTEX_MODEL`
+
+SCORPIOX CODE resolves models in tiers:
+
+- **`MODEL`** is the generic model slot every provider understands. It also accepts friendly aliases: `opus`/`pro` map to the top Gemini tier, `sonnet`/`flash` to the fast tier, `haiku` to the smallest.
+- **`VERTEX_MODEL`** is the provider-specific slot — the exact Vertex AI model ID actually sent to Google.
+
+Setting **both** removes all ambiguity: `MODEL` keeps generic tooling, aliases, and per-profile overrides working, while `VERTEX_MODEL` pins the precise Vertex AI model ID (for example `gemini-3.7-flash` or `gemini-3.8-flash`). With only one of them set, a profile switch or an alias can silently change which model you hit. With both, the choice is deterministic.
+
+### Configuration keys
 
 All keys can live in any cascade tier of `scorpiox-env.txt`, in a named profile, or as OS environment variables. See [Configuration and Profiles](scorpiox-env.md) for the full cascade and precedence rules.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `PROVIDER` | choice | `claude_code` | Set to `gemini_vertex` to activate this provider. |
-| `VERTEX_API_KEY` | text | *(empty)* | **Required.** Your Google Cloud API key. Requests fail without it. |
-| `VERTEX_MODEL` | text | `gemini-3.1-pro-preview` | The concrete Gemini model ID sent to the Vertex AI publisher endpoint. Accepts a full `gemini-*` ID (e.g. `gemini-3.7-flash`, `gemini-3.8-flash`) or a short tier alias. |
-| `MODEL` | choice | `opus` | The model SCORPIOX CODE resolves and displays. Set it to the same tier alias as `VERTEX_MODEL` for reliable selection. |
+| `PROVIDER` | choice | *(unset)* | Set to `gemini_vertex` to activate this provider. |
+| `VERTEX_API_KEY` | text | *(empty)* | Your Google Cloud API key. Sent as the `?key=` parameter on the project-less Vertex AI publisher endpoint. **Required.** |
+| `MODEL` | text | *(unset)* | Generic model slot. Accepts aliases (`opus`, `sonnet`, `haiku`) or full `gemini-*` IDs, which pass through unchanged. |
+| `VERTEX_MODEL` | text | `gemini-3.1-pro-preview` | The exact Vertex AI model ID sent to Google, e.g. `gemini-3.7-flash` or `gemini-3.8-flash`. Set it explicitly for reliable model selection. |
+| `VERTEX_MAX_RETRIES` | number | `5` | Retry attempts for transient errors (429, 500, 503, 529). Inside SCORPIOX CODE with agent retries enabled this defaults to `1` unless you override it here. |
 
-> **Set both `MODEL` and `VERTEX_MODEL`.** `VERTEX_MODEL` is what actually gets sent to the publisher endpoint, while `MODEL` drives the internal resolver and the model shown in the UI. Keeping the two in agreement — for example `MODEL=sonnet` with `VERTEX_MODEL=gemini-3.7-flash` — prevents the display and the request from drifting apart, which is the most common cause of "wrong model" confusion.
-
-### Short tier aliases
-
-When `VERTEX_MODEL` (or `MODEL`) is a short alias, it resolves to a concrete model:
-
-| Alias | Resolves to |
-|-------|-------------|
-| `opus`, `pro` | `gemini-3.1-pro-preview` |
-| `sonnet`, `flash` | `gemini-3-flash-preview` |
-| `haiku` | `gemini-3.1-flash-lite-preview` |
-
-Any value that already starts with `gemini-` is passed through unchanged — so `gemini-3.7-flash` and `gemini-3.8-flash` reach the publisher endpoint exactly as written.
+> **Never commit your key.** Keep `VERTEX_API_KEY` in a user-level config or profile that is not checked into version control. Documentation, screenshots, and logs should never show it.
 
 ---
 
-## Setting the keys
+## Choosing and switching a model
 
-### In scorpiox-env.txt (any cascade tier)
+Full `gemini-*` IDs pass straight through to Vertex AI — nothing is rewritten. Friendly aliases are mapped to tiers:
+
+| You write | Vertex AI model ID used |
+|-----------|------------------------|
+| `opus` or `pro` | top Gemini tier (pro class) |
+| `sonnet` or `flash` | fast Gemini tier |
+| `haiku` | smallest flash-lite tier |
+| `gemini-3.7-flash`, `gemini-3.8-flash`, ... | passed through exactly |
+
+- **For the session:** use `-m <name>` on the command line.
+- **To persist a choice:** write `MODEL` (and `VERTEX_MODEL`) into your `scorpiox-env.txt`, or into a named profile.
+
+### Inspecting what your key can see
+
+The `scorpiox-vertex-models` CLI lists the Gemini models your credentials can reach, with raw JSON output:
 
 ```
-PROVIDER=gemini_vertex
-VERTEX_API_KEY=your-google-cloud-api-key
-MODEL=sonnet
-VERTEX_MODEL=gemini-3.7-flash
+scorpiox-vertex-models                  # list all models
+scorpiox-vertex-models gemini-3.7-flash # details for one model
+scorpiox-vertex-models --profile <name> # use a named profile's credentials
+scorpiox-vertex-models --help           # usage
 ```
 
-### In a named profile (recommended for multi-account)
-
-Create a file such as `~/.claude/scorpiox-env/gemini-vertex-flash-a.txt`:
-
-```
-PROVIDER=gemini_vertex
-VERTEX_API_KEY=your-google-cloud-api-key
-MODEL=sonnet
-VERTEX_MODEL=gemini-3.7-flash
-```
-
-Activate it persistently or for the session only:
-
-```bash
-# Persistent (survives restarts — writes to the user-tier scorpiox-env.txt)
-/profile gemini-vertex-flash-a
-
-# Session-only (no file change)
-/use gemini-vertex-flash-a
-```
-
-### As OS environment variables
-
-```bash
-export PROVIDER=gemini_vertex
-export VERTEX_API_KEY=your-google-cloud-api-key
-export VERTEX_MODEL=gemini-3.7-flash
-```
-
-OS environment variables override all file-based tiers, including the active profile.
+Use it to confirm the exact model IDs your account supports before pinning `VERTEX_MODEL`, and to check whether a newer `gemini-3.8-flash` generation is available to your key.
 
 ---
 
 ## Multi-account rotation with profiles
 
-Vertex AI is a natural fit for rotating several Google Cloud accounts — one per team, environment, or billing project. Give each account its own named profile (the `gemini-vertex-flash-*` naming convention keeps them easy to scan), then hop between them live:
+A **profile** is a `KEY=VALUE` file under `scorpiox-env/<name>.txt` that sets the provider, model, and endpoint as one unit. This is the natural home for rotating multiple Google Cloud accounts: each account gets its own profile with its own `VERTEX_API_KEY` and pinned models.
+
+Create a profile per account:
 
 ```
-# ~/.claude/scorpiox-env/gemini-vertex-flash-a.txt
+# scorpiox-env/work.txt
 PROVIDER=gemini_vertex
-VERTEX_API_KEY=key-for-account-a
-MODEL=sonnet
+VERTEX_API_KEY=<work-account key>
+MODEL=gemini-3.7-flash
 VERTEX_MODEL=gemini-3.7-flash
 
-# ~/.claude/scorpiox-env/gemini-vertex-flash-b.txt
+# scorpiox-env/personal.txt
 PROVIDER=gemini_vertex
-VERTEX_API_KEY=key-for-account-b
-MODEL=sonnet
+VERTEX_API_KEY=<personal-account key>
+MODEL=gemini-3.8-flash
 VERTEX_MODEL=gemini-3.8-flash
 ```
 
-Switch at runtime:
+Then switch at runtime, mid-session:
 
-```bash
-/profile gemini-vertex-flash-a   # persist
-/profile gemini-vertex-flash-b   # switch account, hot-reloads
-/use gemini-vertex-flash-a       # or session-only, no file change
+```
+/use            # list all profiles, showing which is active
+/use work       # hot-swap to the work account
+/use personal   # hot-swap to the personal account
+/use off        # back to no profile
 ```
 
-Each switch reloads the provider in place. If the new profile cannot initialize (for example, a bad or missing key), the switch reverts automatically and your working session is not interrupted.
+Profile switches are queued and applied at a safe point before the next provider request — you never lose an in-flight response. The same rotation pattern works for load-spreading across accounts: alternate `/use` between profiles when one account's quota is throttling.
+
+Naming profiles `gemini-vertex-flash-*` (for example `gemini-vertex-flash-work` and `gemini-vertex-flash-personal`) makes it obvious at a glance that a profile is a Vertex AI flash-tier account and which model generation it pins.
 
 ---
 
-## Inspecting available models
+## Vertex AI API key vs. the consumer OAuth path
 
-The `scorpiox-vertex-models` CLI lists the Gemini models your key can reach. It reads `VERTEX_API_KEY` from the environment or from your SCORPIOX CODE config and prints raw JSON to stdout.
+The Vertex AI provider and the Antigravity/Google OAuth providers (`supergoogle-*` allowance) look similar from the inside — both run Gemini — but they are different billing and quota worlds:
 
-```bash
-# List all available models
-scorpiox-vertex-models
+| | **Vertex AI API key** (`gemini_vertex`) | **Antigravity / Google OAuth** |
+|---|----------------------------------------|--------------------------------|
+| **Credential** | Google Cloud API key (`VERTEX_API_KEY`) | OAuth login, stored tokens |
+| **Billing** | Your GCP account, metered per token | Your consumer subscription allowance |
+| **Quota** | Dedicated enterprise quotas per key/account | Shared consumer-tier quota |
+| **Setup** | One key in a config file | Sign-in flow, token refresh |
+| **Rotation** | Per-profile keys, `/use` to swap | Account login |
 
-# Inspect a single model
-scorpiox-vertex-models gemini-3.7-flash
+Rule of thumb: **you have a Google Cloud API key and enterprise billing → `gemini_vertex`. You have a consumer Google/antigravity subscription → the OAuth providers.**
 
-# Pipe through jq to pick out names only
-scorpiox-vertex-models | jq -r '.models[].name'
-```
-
-Use this to confirm a model ID before you put it in `VERTEX_MODEL`, and to check that the account you rotated to actually has access to it.
-
----
-
-## Enterprise GCP billing vs. consumer Antigravity quota
-
-Both paths reach Gemini models, so it helps to know which one you are on:
-
-| | **Vertex AI** (this page) | **Antigravity** (consumer) |
-|---|---|---|
-| **`PROVIDER`** | `gemini_vertex` | `google_gemini` / `google_claude` |
-| **Authentication** | Google Cloud API key (`VERTEX_API_KEY`) | OAuth PKCE (`scorpiox-antigravity-login`) |
-| **Billing** | Pay-per-use against your GCP billing account | Your Antigravity subscription tier |
-| **Endpoint** | Vertex AI publisher (`aiplatform.googleapis.com`) | Cloud Code Assist (subscription backend) |
-| **Quotas** | Dedicated quotas on your GCP project | Shared consumer quota (the `supergoogle-*` / Antigravity profiles) |
-| **Models** | Gemini via Vertex AI | Gemini *and* Claude-via-Google |
-| **Best for** | GCP workloads already on a billing project | People with a Google / Antigravity subscription and no GCP project |
-
-Rule of thumb: **you have a Google Cloud project and API key → `gemini_vertex` (this page). You only have a Google / Antigravity subscription → `google_gemini` / `google_claude`.**
-
-The practical difference is quota isolation. The `supergoogle-*` profiles from an Antigravity login draw on a shared consumer pool, whereas `gemini_vertex` bills and meters against your own project, so enterprise throughput and rate limits are yours alone.
+There is also an OAuth-based Vertex path (`PROVIDER=gcloud_vertex`) for organizations that must authenticate with Google Cloud Application Default Credentials instead of a key; it is out of scope for this page.
 
 ---
 
-## Gotchas
+## Troubleshooting
 
-- **`VERTEX_API_KEY` is required.** Without it every request fails with an authentication error. The `scorpiox-vertex-models` CLI reports the same when the key is unset.
-- **Set `MODEL` and `VERTEX_MODEL` together.** They are read by different parts of the stack. Leaving one at a default while the other is custom is what produces the "the status bar says one model but the request went to another" situation.
-- **Full `gemini-*` IDs pass through unchanged.** Only short aliases (`opus`, `sonnet`, `haiku`, `pro`, `flash`) get resolved. If you type a `gemini-…` ID, that exact string is sent to the publisher endpoint.
-- **`VERTEX_API_KEY` is a secret.** Keep it out of shared config tiers and committed files. Per-account profiles under `~/.claude/scorpiox-env/` are the safest place to keep them.
-- **Profile switches are live and safe.** `/profile` and `/use` swap the provider in place and revert automatically if the new profile cannot initialize — no restart, no lost session.
+| Symptom | What to check |
+|---------|---------------|
+| `401` / authentication errors | `VERTEX_API_KEY` is set and not expired or revoked; no stray quotes around the value. |
+| `404` / model not found | The model ID does not exist for your key. Run `scorpiox-vertex-models` and pin an ID it reports. |
+| Quota errors (`429`) despite headroom | You may be on the OAuth path, not the API-key path: confirm `PROVIDER=gemini_vertex`. |
+| Wrong model running | You set only one of `MODEL` / `VERTEX_MODEL`. Set both, as shown above. |
+| Too many retries on transient errors | Raise `VERTEX_MAX_RETRIES` (default `5`; effectively `1` under agent retries unless overridden). |
+
+---
+
+Docs for SCORPIOX CODE @ `6c57b09`.

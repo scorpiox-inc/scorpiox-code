@@ -1,335 +1,112 @@
 # Token Usage Observability
 
-An agent that spends your money has to show you where it went. SCORPIOX CODE takes that literally: **every token count is visible in three places, at the same time, from three different angles** — a live status bar you watch while the agent works, a machine-readable JSON file you can drive your own tooling from, and a small embedding API for hosts that build their own UI.
+Every token SCORPIOX CODE sends or receives should be something you can see. This page covers the three surfaces where token usage is visible: the **live status bar** in the terminal UI, the **`stats.json` file** in the session folder that turns that same data into a machine-readable feed for external tooling, and the **embedding/SDK path** that delivers the same numbers to a host application. On top of that, one opt-in setting can post token counts to a usage API if you want centralized reporting.
 
-There is no dashboard you have to log into, no invoice you have to reconcile after the fact, and no number you have to take on faith. The count is on your screen while the turn runs, on your disk the instant the turn ends, and reachable from code if you are embedding the agent. All three read from the same source of truth, so they never disagree.
+Docs for SCORPIOX CODE @ `6c57b09`.
 
-Docs for SCORPIOX CODE @ `ad926d7`.
+> **The whole idea in one line:** the numbers you see in the status bar are the same numbers in `stats.json`, the same numbers the embedding path streams to a host app — all read from the provider's own usage report after each response, nothing hidden, nothing invented.
 
-> **The whole idea in one line:** usage is observable on the surface you are already looking at (the status bar), in a file you already own (`.scorpiox/sessions/<session-id>/stats.json`), and through an API you already call if you embed SCORPIOX CODE — and the optional usage report is off by default.
-
----
-
-## Why three surfaces, not one
-
-Different jobs need the number in different shapes.
-
-| Surface | What it is for | Where you find it |
-|---------|----------------|-------------------|
-| **Status bar** | Human, at-a-glance, live. You see what each turn cost while it is happening. | The TUI, always visible |
-| **`stats.json`** | Machine-readable contract. Your scripts, editors, and external tools read it. | `.scorpiox/sessions/<session-id>/stats.json` |
-| **Embedding API** | Host applications that draw their own interface instead of the TUI. | The public DLL used to embed the agent |
-
-The status bar is for you watching the work. The JSON file is for anything that reads your work programmatically. The embedding API is for when you *are* the interface. None of them requires the network; all of them are local.
+Source of truth: `sx.c`, `sx_statusbar.c`, `sx_statusbar.h`, `sx_session.c`, `sx_dll.c`, and `scorpiox-usage.c` at commit `6c57b09`.
 
 ---
 
-## Surface 1 — the live status bar
+## The status bar: usage at a glance
 
-The status bar sits at the bottom of the TUI. It is **five lines tall**, and every line is a fixed slot, so nothing slides around as values change.
+The status bar keeps the last **three responses** on screen, newest at the bottom and bolded, oldest fading above. Each row shows the usage the provider reported for that one response — there is no value-based dedup, so even identical keepalive pings get their own row. A full accounting of what each field means:
 
-```
- rsn:232 T:36986 in:36643 R:35840 W:803 out:343 pp:1240t/s tg:38t/s
-      T:36280 in:36066 R:34688 W:1378 out:214
-      T:35163 in:34902 R:33792 W:1110 out:261
- [BG:0/2] [CB:1 3:12] [| bash: npm test]        CTX:190K
- ~/projects/myapp                    KA:2              T 4:32
-```
+| Field | Shown as | Meaning |
+|-------|----------|---------|
+| Reasoning tokens | `rsn:1234` | Tokens the model spent on internal reasoning (shown only when greater than zero). |
+| Total tokens | `T:5678` | Total tokens for that response, per the provider's report. |
+| Input tokens | `in:900` | Tokens in the prompt that were **not** served from cache. |
+| Cache read | `R:40000` | Tokens served from the provider's prompt cache — the cheap, fast path. Shown only when greater than zero. |
+| Cache write | `W:2000` | Tokens written **into** the prompt cache by this response. Shown only when greater than zero. |
+| Output tokens | `out:321` | Tokens the model generated in its reply. |
+| 5-hour rate-limit usage | `5h:42%` | The provider's reported utilization of the rolling 5-hour limit. Green under 50%, yellow from 50–80%, red above 80%. Shown only when the provider reports it. |
+| 7-day rate-limit usage | `7d:18%` | The same figure for the rolling 7-day limit. Shown only when the provider reports it. |
+| Prompt speed | `pp:1200t/s` | Tokens per second while processing the prompt. A `~` prefix (for example `~pp:900t/s`) means the rate is a client-side estimate rather than the engine's own timing. |
+| Generation speed | `tg:60t/s` | Tokens per second while generating. `~e2e:` means only an end-to-end wall-clock rate is known, so the figure is an approximation. |
 
-The three stacked usage rows are **history**: the newest turn is the bottom usage row, the previous two sit above it. Each row is one API response, right-aligned and color-coded. Reading from oldest at the top to newest at the bottom, you can see how the cost of a turn is trending — a context that keeps growing shows up as a rising `R:` (cache read) on each new row.
+Alongside the usage rows the status bar shows:
 
-### Every field on a usage row
+- **`CTX:200K`** — the current context-window ceiling. This is the threshold at which [conversation compaction](conversation-compaction.md) kicks in, and it changes when you resize with `/context_resize`.
+- **Cache timer `T 4:32`** — countdown to the expiry of the provider's prompt cache (roughly a five-minute window that resets on every response). Green above three minutes, yellow between one and three, red under one minute, `T --:--` once expired. When the timer is still green, the next prompt you send is likely to be served largely from cache — which is exactly what the [keepalive feature](keepalive.md) is for.
+- A **keepalive indicator** when keepalive pings are active, so you can tell a cache-refresh ping apart from a real exchange.
 
-| Field | Meaning | Color |
-|-------|---------|-------|
-| `rsn:` | Reasoning tokens produced for this turn. Shown only when the model reports reasoning. | Magenta |
-| `T:` | **Total tokens for this turn** — the sum of input and output for that single API call. | Light gray (bold on the newest row) |
-| `in:` | Input tokens sent to the model for this turn. | Gray |
-| `R:` | **Cache read** tokens — context reused from the provider's prompt cache. Shown only when greater than zero. | Green (reuse is good) |
-| `W:` | **Cache write** tokens — context written into the provider's cache this turn. Shown only when greater than zero. | Orange |
-| `out:` | Output tokens generated by the model this turn. | Cyan |
-| `5h:` | Rolling **5-hour** rate-limit utilization, as a percentage. Shown only when the provider reports it. | Green under 50%, yellow 50–80%, red above 80% |
-| `7d:` | Rolling **7-day** rate-limit utilization, as a percentage. Shown only when the provider reports it. | Green under 50%, yellow 50–80%, red above 80% |
-| `pp:` | **Prompt processing speed** in tokens/second (how fast the prompt was ingested). Shown only when a speed is available. | Gray |
-| `tg:` | **Token generation speed** in tokens/second (how fast the reply streamed out). Shown only when a speed is available. | Gray |
-
-Two details worth knowing about the speeds:
-
-- When a speed is a **client-side estimate** rather than a figure reported by the server, it is prefixed with `~` — for example `~pp:820t/s`. The `~` is your cue that the number is derived from timing, not reported by the endpoint.
-- When only an **end-to-end** rate is known (the total output divided by the total wall time, with no separate prompt/generation split), the generation field is labelled `e2e:` instead of `tg:`. A turn that shows `~e2e:41t/s` had its speed estimated, not measured.
-
-If a provider does not report a given value at all, that field is simply omitted from the row. An absent `5h:` means "this provider did not send a 5-hour utilization figure," not "zero."
-
-### The rows above the history: branch, context, and indicators
-
-Directly above the working-directory line sits the branch row:
-
-- **Git branch** — the branch the session is running on, when the session is in a repository.
-- **`CTX:`** — the **context indicator**. This is the context-window size the agent will keep before it compacts, rounded to thousands — `CTX:190K` means a 190,000-token threshold. This is the budget you are spending against; the `R:`/`in:` figures on the usage rows are how much of it you have actually filled.
-- **Right-side live indicators**, when active:
-  - `[BG:r/t]` — background tasks running out of total.
-  - `[CB:n m:ss]` — scheduled callbacks active and the countdown to the next one.
-  - `[<spinner> bash: <command>]` — a background shell command still running, with a spinning cursor.
-
-### The bottom line: directory, timer, and cache keep-alive
-
-The bottom line holds the current working directory on the left and, on the right, two fixed-width fields:
-
-- **The cache timer** (`T m:ss`) — how long the provider's prompt cache for the last turn stays warm. It counts down and changes color as it ages: **green** while comfortably fresh, **yellow** as it approaches expiry, **red** in the final minute, and `T --:--` once the window has closed. Keeping the cache warm is what makes `R:` high and `in:` cheap on the next turn; the timer is the clock for that.
-- **The keep-alive indicator** — the state of the optional cache keep-alive: `KA:2` when active with a ping count, `KA*` while pinging, `KA||` when paused, `KA-` when idle, and blank when keep-alive is disabled. This tells you at a glance whether the agent is holding the cache open between your messages.
-
-The timer and the keep-alive field occupy **fixed positions**, so the row never jitters when the keep-alive text changes.
-
-### What "total" means here — and what it does not
-
-`T:` is **per turn, not cumulative**. It is the input plus output for that one API response. It is deliberately *not* the size of your conversation and *not* a running session sum: a session that has had five turns shows five rows, each with its own `T:`. For the size of the live context, read `R:` (cache read — the reused context) or `in:` (input) on the newest row, and compare it against the `CTX:` budget.
+Color coding: green `R:` means your cache is working for you; orange `W:` flags a response that had to populate the cache; the newest row is bold so "the last thing that happened" is unambiguous.
 
 ---
 
-## Surface 2 — `stats.json`, the machine-readable contract
+## `stats.json`: the machine-readable contract
 
-Everything the status bar shows is also written to a single JSON file in the session folder:
+The status bar is for humans. For scripts, dashboards, and external tooling, the same live telemetry is written to a JSON file inside the session folder:
 
 ```
 .scorpiox/sessions/<session-id>/stats.json
 ```
 
-This is the file that turns usage from something you *look at* into something you *automate*. Point a script, a status widget, a CI cost gate, or an editor plugin at it, and you have live telemetry with no server in the middle.
+**Freshness:** the file is refreshed at most once per second while the session is running — you are always reading a snapshot no more than a second old. Each write is **atomic** (written to a temporary file, then renamed into place), so a reader never sees a half-written document, and when a session runs inside a worktree the file is mirrored into the main repository's `.scorpiox/sessions/<id>/` folder as well.
 
-### Where it lives and how fresh it is
+Every field in the file:
 
-- **Location.** One file per session, in the session's own folder alongside the conversation and event records. `SX_SESSION_DIR` (exported into the session environment) points at that folder, so tools running inside a turn can resolve it without guessing.
-- **Freshness.** The file is rewritten on a **throttled 1 Hz cadence** while the interface is live — never more than once a second, and it is also written immediately when a turn completes, so a finished turn's numbers are on disk right away. Treat it as a near-live snapshot: at most a second behind the screen, and exact at rest.
-- **Atomicity.** Writes go to a temporary file and are then renamed into place. A reader never sees a half-written file; you either get the previous snapshot or the new one, never a torn one.
-- **Worktrees get a mirror.** When a session runs inside a git worktree, the same content is written to the main repository's session folder as well, so a tool watching the main tree sees the stats even though the agent is working in a worktree.
+| Key | Meaning |
+|-----|---------|
+| `updated_ms` | Wall-clock time of this snapshot, in milliseconds. |
+| `model` | The model name currently in use. |
+| `cwd` | The session's working directory. |
+| `branch` | The git branch at that directory, when detectable. |
+| `context_max` | The context-window ceiling in tokens (the `CTX:` figure). |
+| `history` | Array of up to 3 usage entries, newest first. Each has `T`, `in`, `R`, `W`, `rsn`, `out` token counts, `rl_5h` / `rl_7d` rate-limit utilization (fractions, with `rl_5h_present` / `rl_7d_present` flags telling you whether the provider actually reported them), `pp` / `tg` tokens-per-second figures, and `speed_estimated`. |
+| `cache_timer` | `last_response_ms`, `elapsed_s`, `remaining_s`, `fresh_s`, `total_s`, and the `color` (`green` / `yellow` / `red` / `expired`) — the same cache countdown the status bar draws. |
+| `keepalive` | Keepalive state (`DISABLED`, `IDLE`, `ACTIVE`, `PINGING`, `PAUSED`), ping count, trigger window, hit/miss counters, `remaining_s`, and the current keepalive message. |
+| `callbacks` | `active_count`, `next_fire_ms`, `remaining_s` for scheduled callbacks. |
+| `bash` | Whether a background bash command is running, and its command line. |
+| `bgtasks` | `running` / `total` counts for background tasks. |
+| `retry` | Retry state: `active`, `http_code`, `attempt`, `max_attempts`, `next_at_ms`, `remaining_s`, `reason`. |
+| `usage` | The latest response in long form: `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_creation_tokens`, `reasoning_tokens`, `total_tokens`, `rl_5h`, `rl_7d` (plus the `*_present` flags), `prompt_tps`, `gen_tps`, and `speed_estimated`. |
 
-### The full field reference
+Because the file is plain JSON on your own disk, pointing a dashboard at it is just a file watcher away — no API to authenticate against, no port to open.
 
-The file has a top-level identity block, three snapshot blocks (`cache_timer`, `keepalive`, and the live-state group), and two usage blocks (`history` and `usage`).
-
-**Top level**
-
-| Key | Type | Meaning |
-|-----|------|---------|
-| `updated_ms` | integer | Wall-clock timestamp (milliseconds) of the moment this snapshot was written. Use it to detect staleness. |
-| `model` | string | The model name for the session. |
-| `cwd` | string | Current working directory. |
-| `branch` | string | Git branch, empty when not in a repository. |
-| `context_max` | integer | The context-window threshold in tokens (the `CTX:` figure). |
-
-**`history`** — an array of up to **three** turn objects, newest first. Each object is one API response:
-
-| Key | Type | Meaning |
-|-----|------|---------|
-| `T` | integer | Total tokens for that turn (input + output). |
-| `in` | integer | Input tokens for that turn. |
-| `R` | integer | Cache read tokens. |
-| `W` | integer | Cache write (creation) tokens. |
-| `rsn` | integer | Reasoning tokens. |
-| `out` | integer | Output tokens. |
-| `rl_5h` | number | 5-hour rate-limit utilization, 0.0–1.0 (`0.7340` is 73.4%). |
-| `rl_7d` | number | 7-day rate-limit utilization, 0.0–1.0. |
-| `pp` | number | Prompt processing tokens/second. |
-| `tg` | number | Generation tokens/second. |
-| `speed_estimated` | integer | `0` = server-reported, `1` = client estimate, `2` = end-to-end only. This is the machine equivalent of the `~` and `e2e:` markers on screen. |
-
-**`usage`** — the newest turn, expanded, with its own key names:
-
-| Key | Type | Meaning |
-|-----|------|---------|
-| `input_tokens` | integer | Input tokens. |
-| `output_tokens` | integer | Output tokens. |
-| `cache_read_tokens` | integer | Cache read tokens. |
-| `cache_creation_tokens` | integer | Cache write tokens. |
-| `reasoning_tokens` | integer | Reasoning tokens. |
-| `total_tokens` | integer | Total for the turn (input + output). |
-| `rl_5h` | number | 5-hour utilization, 0.0–1.0. |
-| `rl_7d` | number | 7-day utilization, 0.0–1.0. |
-| `prompt_tps` | number | Prompt processing tokens/second. |
-| `gen_tps` | number | Generation tokens/second. |
-| `speed_estimated` | integer | `0` / `1` / `2` as above. |
-
-> Note the naming difference on purpose: the compact `history` rows use shorthand (`pp`, `tg`) while the expanded `usage` block uses long names (`prompt_tps`, `gen_tps`). Both describe the same two numbers.
-
-**`cache_timer`** — the state of the prompt-cache window:
-
-| Key | Type | Meaning |
-|-----|------|---------|
-| `last_response_ms` | integer | Timestamp of the most recent response. |
-| `elapsed_s` | integer | Seconds since that response. |
-| `remaining_s` | integer | Seconds left before the cache window closes. |
-| `fresh_s` | integer | The threshold above which the window is considered "fresh" on screen. |
-| `total_s` | integer | The full cache lifetime for this session. |
-| `color` | string | The on-screen timer color: `green`, `yellow`, `red`, or `expired`. |
-
-**`keepalive`** — the optional cache keep-alive state:
-
-| Key | Type | Meaning |
-|-----|------|---------|
-| `state` | string | `DISABLED`, `ACTIVE`, `PINGING`, `PAUSED`, or `IDLE`. |
-| `ping_count` | integer | Total keep-alive pings sent. |
-| `trigger_sec` | integer | The idle interval that triggers a ping. |
-| `max_pings` | integer | Ping budget for the window. |
-| `max_tries` | integer | Retry budget per ping. |
-| `cache_hits` | integer | Pings that found a warm cache. |
-| `cache_misses` | integer | Pings that found a cold cache. |
-| `consecutive_misses` | integer | Consecutive misses — a signal the cache is not being reused. |
-| `remaining_s` | integer | Seconds left in the current keep-alive window (`-1` when inactive). |
-| `message` | string | The keep-alive prompt text. |
-
-**`callbacks`** — scheduled callbacks:
-
-| Key | Type | Meaning |
-|-----|------|---------|
-| `active_count` | integer | Number of active scheduled callbacks. |
-| `next_fire_ms` | integer | Epoch-ms timestamp of the next scheduled fire. |
-| `remaining_s` | integer | Seconds until that fire. |
-
-**`bash`** — background shell:
-
-| Key | Type | Meaning |
-|-----|------|---------|
-| `running` | boolean | Whether a background shell command is running. |
-| `command` | string | The command, when one is running. |
-
-**`bgtasks`** — background tasks:
-
-| Key | Type | Meaning |
-|-----|------|---------|
-| `running` | integer | Background tasks currently running. |
-| `total` | integer | Background tasks tracked in total. |
-
-**`retry`** — an in-flight retry, when the provider returned a transient error:
-
-| Key | Type | Meaning |
-|-----|------|---------|
-| `active` | boolean | Whether a retry is pending. |
-| `http_code` | integer | The HTTP status that triggered the retry. |
-| `attempt` | integer | Current attempt number. |
-| `max_attempts` | integer | Attempts allowed. |
-| `next_at_ms` | integer | Epoch-ms timestamp of the next attempt. |
-| `remaining_s` | integer | Seconds until the next attempt. |
-| `reason` | string | Why the retry is happening. |
-
-### Reading it
-
-```bash
-# Latest input/output for the newest session
-jq '.usage | {input_tokens, output_tokens, total_tokens}' \
-  .scorpiox/sessions/*/stats.json | tail -n 20
-
-# How full is the context, against the budget?
-jq '{filled: .usage.cache_read_tokens, budget: .context_max} | . + {pct: (.filled / .budget * 100)}' \
-  .scorpiox/sessions/*/stats.json
-
-# Is the cache still warm?
-jq '.cache_timer.color' .scorpiox/sessions/*/stats.json
-
-# Sum every turn still in the rolling history
-jq '[.history[].T] | add' .scorpiox/sessions/*/stats.json
-
-# A cost gate: fail if one turn exceeded a ceiling
-jq -e '.usage.total_tokens < 50000' .scorpiox/sessions/*/stats.json
-```
-
-Because it is a plain file with a fixed shape, you can also poll it from an editor plugin, a tmux status segment, or a CI step — no API, no network, no account.
+> **Privacy note:** `stats.json` is a **local** file. Writing it is not telemetry; nothing about it leaves your machine unless you opt in to usage posting below. See [Data Privacy](data-privacy.md) for the zero-collection architecture and [API Traffic Logging](traffic-logging.md) for the verbatim request/response captures that live beside it.
 
 ---
 
-## Surface 3 — the embedding path
+## The embedding / SDK path
 
-When you embed SCORPIOX CODE in your own application instead of running the TUI, you draw your own interface — but you should not have to re-derive the numbers. The public embedding API hands them to you in two forms.
+If you embed SCORPIOX CODE as a library or drive it from a host application, you do not need to scrape files to see usage. The embedded runtime maintains its own status feed and pushes a **`status` event** to the host roughly every two seconds. Each event carries:
 
-### The last-usage snapshot
+- **Token counts** — `in`, `out`, `cache_r`, `cache_w`, `rsn`, `total` for the latest response.
+- **Context** — `ctx`, the context-window ceiling in tokens.
+- **Cache timer** — `cache_sec`, seconds remaining before the prompt cache expires.
+- **Rate limits** — `rl_5h`, `rl_7d` (fractions) plus `rl_5h_present` / `rl_7d_present`, and `pp` / `tg` speeds with a `speed_estimated` flag.
+- **Runtime health** — `mem_mb`, `cpu_pct`, `forks`, `fds`, `busy`, and whether tools and thinking are enabled.
+- **Identity** — `model`, `provider`, `session`, `cwd`, `branch`.
+- **Callbacks** — `cb_active` and `cb_next_sec`.
 
-The embedding layer exposes the **most recent usage snapshot** for the running agent as a structured value. Each field maps one-to-one to what the status bar shows:
-
-| Field | Meaning |
-|-------|---------|
-| `input_tokens` | Input tokens for the last response. |
-| `output_tokens` | Output tokens for the last response. |
-| `cache_read_tokens` | Cache read tokens. |
-| `cache_creation_tokens` | Cache write tokens. |
-| `reasoning_tokens` | Reasoning tokens. |
-| `ratelimit_5h_utilization` | 5-hour rate-limit utilization, 0.0–1.0. |
-| `ratelimit_7d_utilization` | 7-day rate-limit utilization, 0.0–1.0. |
-| `ratelimit_overage_utilization` | Overage utilization, 0.0–1.0. |
-| `prompt_per_second` | Prompt processing tokens/second. |
-| `predicted_per_second` | Generation tokens/second. |
-| `ratelimit_status` | Provider-reported rate-limit status. |
-| `ratelimit_representative_claim` | Provider-reported claim metadata. |
-| `speed_estimated` | `0` / `1` / `2`, same meaning as the status bar markers. |
-| `seq` | A monotonic response counter — each API response gets a distinct value, so a host can tell two responses apart even when their token counts are identical. |
-
-A host that wants a running total can accumulate these snapshots across turns; the agent deliberately reports **per-response** values so the host stays in control of how it aggregates (the same per-turn semantics as `T:` on the status bar).
-
-### The periodic status event
-
-Alongside per-response data, the embedded agent pushes a **status event on a fixed ~2-second cadence** to whatever callback or receive loop the host registered. The event carries the live aggregates a host needs to paint its own status bar: the model and provider, busy/thinking flags, the token figures (`in`, `out`, `cache_r`, `cache_w`, `rsn`, `total`), the context threshold (`ctx`), the callback countdown, and the cache timer (`cache_sec`) — plus the rate-limit and speed fields (`rl_5h`, `rl_7d`, `pp`, `tg`, `speed_estimated`). It is the same shape of information the TUI status bar renders, delivered as data rather than drawn for you.
-
-That is the division of labor for embedding: **per-response truth** from the last-usage snapshot, **live aggregates** from the status event. A host that draws a status bar uses both; a host that only needs an end-of-turn number uses the first.
+The usage snapshot is taken thread-safely, so a mid-run provider swap (`/use`) can never hand you a torn mix of two providers' numbers. This is the same data the status bar renders and the same data `stats.json` serializes — one source, three presentations.
 
 ---
 
-## Opt-in usage reporting
+## Opt-in usage posting
 
-Everything above is local. Separately, and **off by default**, SCORPIOX CODE can post token counts to a usage endpoint. This is the one part of the usage story that talks to a network, and it is entirely your choice.
+On top of local observability, SCORPIOX CODE includes a small usage reporter that can post token counts to a usage API. It is fire-and-forget: the agent loop shells out to a `scorpiox-usage` helper after each response, and any failure is ignored — it can never slow down or break a conversation.
 
-### How to turn it on
+Two configuration keys control it (both are ordinary `KEY=VALUE` lines in the [configuration cascade](scorpiox-env.md)):
 
-It is a single setting in the normal configuration cascade:
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `USAGE_TRACKING` | `1` | `0` disables posting entirely; `1` (or unset) enables it. |
+| `USAGE_API_URL` | `https://code.scorpiox.net/usage-send` | The endpoint token counts are posted to. Override it to send reports to your own collector — or point it nowhere reachable and effectively disable it. |
 
-```ini
-USAGE_TRACKING=0          # 0 = disabled (default), 1 = enabled
-USAGE_API_URL=https://code.scorpiox.net/usage-send   # endpoint override
-```
+What gets posted per response: the session id, provider, model, and the input / output / cache-read / cache-write token counts, plus rate-limit utilization figures (`ratelimit_5h_utilization`, `ratelimit_7d_utilization`, `ratelimit_overage_utilization`, status, and claim). The reporter also attaches machine metadata — hostname, username, OS, architecture, OS version, and the SCORPIOX CODE version — along with the project name (default: the folder name) and git branch. No prompt content, no file contents, and no conversation text is ever included in a usage report.
 
-Set `USAGE_TRACKING=1` in any configuration tier — global, user, project, or a one-off OS variable — and usage reports begin after each API call. Leave it at `0`, which is the default, and nothing about usage ever leaves your machine. Because it flows through the standard cascade, you can scope it precisely: enable it for one project, for one machine, or for one command invocation, without touching anything else. See [Configuration and Profiles](scorpiox-env.md) for how the tiers resolve.
-
-### What would be sent
-
-When enabled, the report is fired as a **fire-and-forget background call** after a response, and it carries two groups of fields:
-
-- **Machine metadata** — session id, provider, model, project name, git branch, hostname, username, OS, architecture, OS version, and the SCORPIOX CODE version.
-- **Token counts** — input, output, cache read, and cache write, plus the service tier and the provider-reported rate-limit utilization and status when available.
-
-There is a standalone `scorpiox-usage` command that performs one report; the agent uses it internally, and you can invoke it yourself for testing or automation:
-
-```bash
-scorpiox-usage send -s <session-id> -p <provider> \
-  -i 12000 -o 800 -cr 11000 -cw 500
-```
-
-Because the whole path is skipped before any network work happens when tracking is off, an unset or `0` value means the report command does not run at all.
-
-### The honest boundary
-
-- **Reporting is opt-in.** Default is off. Nothing is posted unless you set `USAGE_TRACKING=1`, and you can scope the setting to a single project or a single command.
-- **It reports usage, not content.** The payload is token counts plus machine metadata — it is not your prompts, your code, or your conversation. If you need to inspect *content* that leaves the machine, that is the separate, explicit traffic-logging path, documented in [API Traffic Logging](traffic-logging.md).
-- **`stats.json` and the status bar are unaffected by the setting.** Turning reporting on or off changes only whether a report is posted; the local surfaces always work. The usage observability you rely on locally never depends on the network.
-
-This is the same posture as the rest of the product: local by default, transparent by construction, and the network is something you switch on, never something you switch off. See [Privacy Architecture and Zero Data Collection](data-privacy.md) for the full stance.
+If you want the strictest privacy posture, set `USAGE_TRACKING=0`: every observability surface described above keeps working, because they are all local, while nothing is posted anywhere.
 
 ---
 
-## Putting the three surfaces together
+## Related pages
 
-| You want to… | Use |
-|--------------|-----|
-| Watch cost turn by turn as the agent works | The **status bar** |
-| See how full the context is against the budget | `R:` / `in:` on the newest row, versus `CTX:` |
-| Script a cost gate, a widget, or a dashboard | **`stats.json`** |
-| Draw your own UI in an embedded host | The **embedding API** (last-usage snapshot + status event) |
-| Post token counts to a central endpoint | **Opt in** with `USAGE_TRACKING=1` |
-
-Three surfaces, one source of truth: the count is on your screen as the turn runs, on your disk the moment it ends, and available to your code when you embed the agent — and the only part that ever leaves your machine is the part you explicitly turn on.
-
----
-
-## Related
-
-- [Data Privacy and Zero Data Collection](data-privacy.md) — the local-ownership guarantee that the default-off reporting preserves.
-- [API Traffic Logging and Complete Remote Call Transparency](traffic-logging.md) — the separate, explicit path for capturing request and response *content*.
-- [Configuration and Profiles](scorpiox-env.md) — how `USAGE_TRACKING` and the endpoint override resolve through the cascade.
-- [Cache Keep-Alive](keepalive.md) — what keeps the cache timer green and the cache-read figures high.
-- [Conversation Compaction](conversation-compaction.md) — what the context indicator (`CTX:`) governs.
+- [Data Privacy](data-privacy.md) — the zero-collection architecture this page sits inside.
+- [API Traffic Logging](traffic-logging.md) — the verbatim wire captures that live beside `stats.json` in the session folder.
+- [Configuration and Profiles](scorpiox-env.md) — how `USAGE_TRACKING` and `USAGE_API_URL` are configured.
+- [Keepalive](keepalive.md) — keeping the cache timer green so those `R:` figures stay high.
