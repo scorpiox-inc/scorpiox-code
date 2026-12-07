@@ -4,7 +4,7 @@ You are on your phone, a file is in your inbox, and your computer is at your des
 
 It is deliberately small: a drop zone, a file list, and a download link per file. Uploads are atomic — a file appears in your list only when it is fully stored, never half-written — and the shelf lives on the SCORPIOX BOT host, so it keeps working even when every one of your agent nodes is offline.
 
-Docs for SCORPIOX CODE @ `655c38f`.
+Docs for SCORPIOX CODE @ `656a040`.
 
 > **The whole idea in one line:** one private file shelf per signed-in account; drop a file on any device and it is on your shelf on all of them, and only you can see it.
 

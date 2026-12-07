@@ -4,7 +4,7 @@ An agent that works for hours — hundreds of turns, thousands of tool calls —
 
 This page explains the fundamental challenge of long-horizon agent tasks, how SCORPIOX CODE solves it with filesystem-native sessions instead of in-memory summaries, and how `/compact` and `/resume` let you pick up work exactly where you left off.
 
-Docs for SCORPIOX CODE @ `6c57b09`.
+Docs for SCORPIOX CODE @ `656a040`.
 
 > **The whole idea in one line:** when the context window fills up, SCORPIOX CODE does not throw away the conversation — it starts a fresh session folder, points the agent at the untouched transcript on disk, and lets the agent read back whatever it needs. Nothing is ever lost.
 
@@ -124,4 +124,4 @@ For how SCORPIOX CODE's configuration works, see the [configuration and profiles
 
 ---
 
-*Docs for SCORPIOX CODE @ `6c57b09`. Behavior described above reflects that commit.*
+*Docs for SCORPIOX CODE @ `656a040`. Behavior described above reflects that commit.*

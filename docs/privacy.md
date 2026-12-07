@@ -1,74 +1,96 @@
 # Privacy Policy & Data Architecture: Zero Collection Guarantee
 
-*Docs for SCORPIOX CODE @ `6c57b09`. Entity: SCORPIOX, INC.*
+Most AI coding tools treat your prompts, your code, and your session history as raw material: they phone home, log everything, and quietly feed the results into analytics pipelines. SCORPIOX is built the other way around. This page explains, in full, what each product collects (almost nothing), what it never touches (your code), and the operational tiers available for SCORPIOX BOT.
 
-This page describes exactly what SCORPIOX, INC products do — and do not do — with your data. It replaces every previous privacy notice in full. The short version: **SCORPIOX CODE collects nothing, ever. SCORPIOX BOT runs wherever you choose, and even its optional networked tiers never train on your data.**
+Docs for SCORPIOX CODE @ `656a040`.
 
----
-
-## 1. SCORPIOX CODE: Absolute Zero Collection
-
-SCORPIOX CODE is built on a single architectural guarantee: **zero data collection**.
-
-- **100% local filesystem sessions.** Every session lives on your own machine, under a single session folder on local disk. Nothing is uploaded, mirrored, or backed up by us.
-- **Zero telemetry.** No usage beacons, no crash reporting, no analytics. We cannot count your active users, inspect your prompts, or access your code — not because we promise not to look, but because there is nothing to look at.
-- **Zero cloud dependencies.** SCORPIOX CODE runs entirely against the model providers you configure, with no intermediary account, no phone-home service, and no cloud component we operate.
-
-Because we hold no data about you, there is nothing to breach, nothing to subpoena from us, and nothing to delete on request — the data simply never leaves your hardware.
-
-### Optional, off by default: usage reporting
-
-Two reporting features ship disabled and require deliberate opt-in:
-
-| Feature | Default | What it does when you enable it |
-|---------|---------|--------------------------------|
-| Token usage tracking | Off | Posts token counts (numbers only, no content) to a usage API after each API call. |
-| Session event reporting | Off | Posts conversation messages to a reporting API. Off by default specifically because it transmits conversation content. |
-
-Both are local, explicit, reversible switches. Leave them off and the zero-collection guarantee above is the complete picture.
+> **The whole idea in one line:** SCORPIOX CODE collects nothing at all, and SCORPIOX BOT runs wherever you choose — on your own hardware by default, with two optional SCORPIO+ tiers that never train on your data and never sell it.
 
 ---
 
-## 2. SCORPIOX BOT: Three Operational Tiers
+## SCORPIOX CODE: absolute zero data collection
 
-SCORPIOX BOT gives you three explicit tiers. You choose where it runs; each tier has a different network footprint, and none of them involves training on your data.
+SCORPIOX CODE is a local tool. Every session lives entirely on your machine:
 
-### Tier 1 — Default: Self-Hosted (Zero Collection)
+- **100% local filesystem sessions.** Conversation history, terminal state, and usage statistics are written to session folders on your own disk, under `.scorpiox/`. Nothing leaves the machine unless you configure a provider connection to send a prompt to a model.
+- **Zero data collection.** No usage reports, no prompt uploads, no crash beacons.
+- **Zero telemetry.** No hidden counters, no "anonymous" identifiers that quietly build a profile.
+- **Zero analytics and zero cloud dependencies.** There is no SCORPIOX server between you and your tools.
 
-The default deployment of SCORPIOX BOT runs entirely on **your own hardware** with **zero data collection**. Prompts, code, and session logs stay on your machine. This tier is functionally identical to SCORPIOX CODE's guarantee: we cannot see it, count it, or store it.
+The practical consequence is important enough to state plainly: **SCORPIOX cannot count your active users, cannot inspect your prompts, and cannot access your code.** Not "we promise not to look" — there is simply nothing to look at. If you want to know what a session did, read the local session files yourself.
 
-### Tier 2 — Optional: SCORPIO+ Relay (Ephemeral Transport)
-
-SCORPIO+ offers an optional relay for device-to-device transport. The relay is **ephemeral**: traffic passes through it and is gone.
-
-- **Never logged.** The relay does not persist what crosses it.
-- **Never inspected.** Relay traffic is opaque transport, not readable content.
-- **Never sold.** There is no data asset here — nothing to monetize.
-
-The relay is a transport pipe, not a storage service. Once a message has crossed, it no longer exists on our side.
-
-### Tier 3 — Optional: SCORPIO+ Hosted Cloud Compute (Isolated Execution)
-
-If you want SCORPIOX BOT to run in the cloud, SCORPIO+ Hosted Cloud Compute executes it inside **isolated company sandboxes — solely for execution**. The rules for this tier, without qualification:
-
-- Your code is **never used for model training** — by us, or anyone.
-- Session logs are **never inspected** and **never sold**.
-- Sandboxes are **wipeable anytime**: you can have your execution environment destroyed on demand.
-
-Execution happens; observation does not. The sandbox exists to run your work, then forget it.
+Model requests go only where you point them: the provider you configure (or a local engine). SCORPIOX sits between you and that connection; it does not add a second recipient.
 
 ---
 
-## 3. General Standards
+## SCORPIOX BOT: three operational tiers
 
-Across every SCORPIOX product and property:
+SCORPIOX BOT is the self-hosted supervisor that turns any machine running SCORPIOX CODE into a controllable node — a REST API plus a live web dashboard. Because it is built around your hardware, it offers three explicit operational tiers, and you choose how far your setup goes:
 
-- **Zero tracking cookies. Zero ad trackers.** We do not fingerprint, profile, or follow you.
-- **No secrets in documentation or support.** We will never ask for API keys, tokens, or credentials.
-- **Your data is yours.** Because we collect nothing, deletion requests are moot for local products, and any transient transport data in SCORPIO+ tiers is ephemeral by design.
+### Tier 1 — Default: Self-Hosted (zero collection)
+
+The default. `scorpiox-bot` runs on hardware you own — your laptop, your workstation, your home server — and exposes its API and dashboard on your local network (or over your own reverse proxy, VPN, or mesh, at your discretion).
+
+- All sessions, logs, and state live on your machine.
+- Zero data collection, exactly like SCORPIOX CODE.
+- Nothing is routed through SCORPIOX infrastructure. If you never enable a relay or a hosted tier, no SCORPIOX server ever sees your traffic.
+
+### Tier 2 — Optional: SCORPIO+ Relay (ephemeral device transport)
+
+If you want to reach your nodes from anywhere without opening inbound ports or running your own relay, you can opt into the SCORPIO+ Relay.
+
+- The relay is **ephemeral, device-to-device transport**: it carries your traffic between your devices and then forgets it.
+- Relay traffic is **never logged, never inspected, and never sold**.
+- It exists only to move bytes. There is no storage layer, no analytics layer, and no training layer behind it.
+
+### Tier 3 — Optional: SCORPIO+ Hosted Cloud Compute (isolated execution)
+
+If you want compute rather than connectivity — running SCORPIOX CODE agents in the cloud without owning the hardware — SCORPIO+ Hosted Cloud Compute runs your sessions in isolated company sandboxes.
+
+- Sandboxes exist **solely for execution**: they run your sessions and nothing else.
+- Customer code and session logs are **never used for model training**.
+- They are **never inspected** by us and **never sold**. Ever.
+- You can **wipe them anytime** — request deletion and the sandbox contents are destroyed, with no residual copy kept for analytics.
+
+Each tier is opt-in. You can start on Tier 1 and stay there forever; the other two exist for people who need them, not as a funnel.
 
 ---
 
-## Questions
+## General standards
 
-Questions about this policy or the architecture behind it: reach SCORPIOX, INC through the contact details on [scorpiox.net](https://scorpiox.net). This page supersedes all prior privacy policy language, including earlier versions describing log data collection and third-party analytics; those practices do not apply to SCORPIOX CODE and SCORPIOX BOT.
+These rules apply across every SCORPIOX product and surface:
+
+- **Zero tracking cookies.** No advertising cookies, no fingerprinting cookies, no "useful" cookies that turn out to be tracking.
+- **Zero ad trackers.** No third-party ad SDKs, no retargeting pixels, no cross-site tracking scripts.
+- **No secrets in telemetry.** Nothing to leak: there is no telemetry pipeline, and API keys and tokens you use stay in your local configuration.
+- **Plain language.** This policy describes what the software does, not legal cover. If a behavior ever changes, this page changes first.
+
+---
+
+## Your rights and our position
+
+Because SCORPIOX CODE collects nothing, most data-subject requests are trivially satisfied: the data you are asking about already lives on your disk, and deleting a session deletes it permanently. For SCORPIO+ tiers, you retain control:
+
+| Request | How it is handled |
+|---------|-------------------|
+| Access | For hosted tiers, you can request the contents of your sandboxes. For self-hosted use, everything is already local. |
+| Deletion / erasure | Wipe your hosted sandboxes anytime; deletion is immediate and complete. |
+| Objection / restriction | Opt out of optional tiers at any time; Tier 1 requires no opt-out because it collects nothing. |
+| Portability | Session state is plain files on your own filesystem. |
+
+If you have questions about this policy, contact SCORPIOX, INC through scorpiox.net.
+
+---
+
+## Summary
+
+| Product | Where your data lives | What SCORPIOX sees |
+|---------|----------------------|--------------------|
+| SCORPIOX CODE | Your machine, 100% local | Nothing — zero collection by architecture |
+| SCORPIOX BOT (Default) | Your hardware | Nothing — zero collection by architecture |
+| SCORPIOX BOT (SCORPIO+ Relay, optional) | In transit only | Nothing stored — ephemeral transport, never logged or sold |
+| SCORPIOX BOT (SCORPIO+ Hosted Cloud Compute, optional) | Isolated sandboxes | Execution only — never trained on, never inspected, wipeable anytime |
+
+That is the entire architecture. There is no hidden column in this table.
+
+*Effective date: December 7, 2026. This policy supersedes all previous SCORPIOX privacy policy text in its entirety.*

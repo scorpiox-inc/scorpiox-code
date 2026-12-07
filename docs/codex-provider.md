@@ -4,7 +4,7 @@ Have a ChatGPT subscription (Plus, Pro, Business, or Enterprise) that includes O
 
 This page walks through the **device-code login**, how the token is stored and refreshed automatically, how to keep several accounts side by side and switch between them, and how Codex subscription access differs from the standard API-key provider.
 
-Docs for SCORPIOX CODE @ `abaad58`.
+Docs for SCORPIOX CODE @ `656a040`.
 
 ---
 

@@ -4,7 +4,7 @@ You want the agent to reach beyond the tools it ships with — your mail server,
 
 SCORPIOX CODE takes a different road. MCP is implemented **natively, in the same language as the product** — a JSON-RPC 2.0 client over both stdio and Streamable HTTP, a complete OAuth 2.1 PKCE authorization flow that runs in a terminal, and an MCP server mode that turns a folder of your own scripts into tools any MCP client can call. There is no runtime to install, no SDK to pin, no `node_modules` to audit, and nothing in the auth path that assumes you have a desktop.
 
-Docs for SCORPIOX CODE @ `abaad58`.
+Docs for SCORPIOX CODE @ `656a040`.
 
 > **The whole idea in one line:** SCORPIOX CODE speaks MCP 2.0 natively — local servers over stdio, remote servers over Streamable HTTP with a full OAuth 2.1 PKCE login (`scorpiox-mcp-login`) that works headless over SSH, token caching and refresh included — and it can *serve* your own scripts as MCP tools with `scorpiox-server --mcp`, all in pure C with zero runtime dependencies.
 

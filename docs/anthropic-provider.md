@@ -1,306 +1,180 @@
 # Direct Anthropic API & Custom Endpoints in SCORPIOX CODE
 
-Have an Anthropic API key and want to pay per token instead of using a subscription? Or you run an Anthropic-compatible gateway and need to point SCORPIOX CODE somewhere other than Anthropic's own servers? The **Anthropic provider** (`PROVIDER=anthropic`) does both. It speaks the Anthropic Messages API directly with a plain `x-api-key` header, and it lets you retarget the endpoint to almost anything that speaks the same protocol: Anthropic's official API, a self-hosted gateway, a corporate relay, or a third-party proxy with its own key and URL.
+Already have an Anthropic API key from the console? Or a gateway in front of a Messages-API-compatible backend — a corporate proxy, a self-hosted relay, or a regional endpoint? Then the **Anthropic provider** is your path: `PROVIDER=anthropic` talks the Anthropic Messages API directly, authenticated with a simple API key instead of an OAuth subscription. No browser login, no token refresh daemon — one key, optionally one URL, done.
 
-This page is the full how-to: the four authentication modes (`official`, `custom`, `zai`, `antigravity`), the keys that make each one work, how to set them up quickly with the guided wizard, how model aliases and version overrides resolve, and where this provider sits relative to the Claude Code subscription provider and the Google Cloud Claude provider.
+This page covers the four authentication modes, how to configure each, model selection and overrides, and how this provider differs from the Claude Code CLI and Google Cloud Claude providers.
 
-Docs for SCORPIOX CODE @ `655c38f`.
+Docs for SCORPIOX CODE @ `656a040`.
 
-> **The whole idea in one line:** set `PROVIDER=anthropic`, hand over an API key, and SCORPIOX CODE sends ordinary Anthropic Messages API requests — to `api.anthropic.com` by default, or to whatever URL you name.
+> **The whole idea in one line:** set `PROVIDER=anthropic`, pick an auth mode with `ANTHROPIC_AUTH_PROVIDER`, supply the matching key (and URL, if the endpoint is custom), and SCORPIOX CODE signs every request with `x-api-key`.
 
 ---
 
 ## When to use this provider
 
-| Scenario | Example |
-|----------|---------|
-| **You have an Anthropic API key** | A key from the Anthropic Console, billed per token |
-| **You run an Anthropic-compatible endpoint** | A gateway, relay, or self-hosted server that exposes `/v1/messages` |
-| **You route through a third-party proxy** | Z.AI or an Antigravity-style relay, each with its own key and URL |
-| **You want the exact model ID on the wire** | Pass a full `claude-*` ID and it is sent as-is |
+| Scenario | Why the Anthropic provider fits |
+|----------|--------------------------------|
+| **You have an Anthropic console API key** | Direct, metered pay-per-token access with no OAuth flow |
+| **You run a proxy or gateway** | Point `ANTHROPIC_API_URL` at it; any Messages-API-compatible endpoint works |
+| **Headless or CI environments** | API-key auth needs no interactive login — export the key and run |
+| **You want control over the exact endpoint** | Full URL control, including the Messages API path |
 
-If you are instead signing in with a **subscription** rather than a key, that is a different provider: the [Claude Code provider](claude-code-provider.md) (`PROVIDER=claude_code`, OAuth session login) or the Google Cloud Claude provider (`PROVIDER=google_claude`). Those draw on an account allowance. The Anthropic provider is for **endpoints you address directly with a key**.
-
-> **Key, not subscription.** The Anthropic provider authenticates with an `ANTHROPIC_API_KEY` sent as an `x-api-key` header and bills per token against that key. It does not run an OAuth login, and it does not draw on a Claude or Claude Code seat.
+If instead you want to draw on a Claude subscription (Claude Pro/Max), use the Claude Code provider (`PROVIDER=claude_code`), which authenticates with OAuth. For Claude models metered through a Google account, use `PROVIDER=google_claude`. See [comparing the three Claude paths](#claude-code-vs-google-cloud-claude-vs-direct-api-key) below.
 
 ---
 
-## The headline: the keys
+## The four authentication modes
 
-Everything is a `KEY=VALUE` pair in the [configuration cascade](scorpiox-env.md). To run against the official Anthropic API you need exactly two lines:
+`ANTHROPIC_AUTH_PROVIDER` selects how SCORPIOX CODE authenticates and which endpoint it targets:
 
-```
-PROVIDER=anthropic
-ANTHROPIC_API_KEY=sk-ant-...
-```
+| Mode | Endpoint | Key setting | Notes |
+|------|----------|-------------|-------|
+| `official` | `https://api.anthropic.com/v1/messages` | `ANTHROPIC_API_KEY` | Direct Anthropic API. The default mode. |
+| `custom` | Whatever you set in `ANTHROPIC_API_URL` | `ANTHROPIC_API_KEY` + `ANTHROPIC_API_URL` | Proxies, gateways, self-hosted Messages-API endpoints. |
+| `zai` | `https://api.z.ai/api/anthropic/v1/messages` | `ANTHROPIC_ZAI_KEY` | Z.AI proxy; model requests are mapped to `glm-5`. |
+| `antigravity` | Configured via `ANTHROPIC_ANTIGRAVITY_URL` | `ANTHROPIC_ANTIGRAVITY_KEY` | Antigravity proxy; short model names map to thinking-variant model IDs. |
 
-That is the whole thing for `api.anthropic.com`. Add `ANTHROPIC_API_URL` when you point at a custom endpoint, and switch `ANTHROPIC_AUTH_PROVIDER` when you use a proxy mode.
-
-All keys can live in any cascade tier of `scorpiox-env.txt`, in a named profile, or as OS environment variables. See [Configuration and Profiles](scorpiox-env.md) for the full cascade and precedence rules.
-
-| Key | Type | Default | Description |
-|-----|------|---------|-------------|
-| `PROVIDER` | choice | *(unset)* | Set to `anthropic` to activate this provider. |
-| `ANTHROPIC_AUTH_PROVIDER` | choice | `official` | `official`, `custom`, `zai`, or `antigravity`. Selects which key and URL are used (see [Auth provider modes](#auth-provider-modes)). |
-| `ANTHROPIC_API_KEY` | text | *(empty)* | The key for `official` and `custom` modes, and the **fallback key** in `zai` and `antigravity` modes when their dedicated key is empty. Also read from the OS environment variable of the same name, which beats every file in the cascade. **Required** unless a proxy key is set. |
-| `ANTHROPIC_API_URL` | text | `https://api.anthropic.com/v1/messages` | The **full** Messages endpoint, path included. Used in `custom` mode. |
-| `ANTHROPIC_ZAI_KEY` | text | *(empty)* | Key for `zai` mode. Falls back to `ANTHROPIC_API_KEY` when empty. |
-| `ANTHROPIC_ZAI_URL` | text | `https://api.z.ai/api/anthropic/v1/messages` | Endpoint for `zai` mode. |
-| `ANTHROPIC_ANTIGRAVITY_KEY` | text | *(empty)* | Key for `antigravity` mode. Falls back to `ANTHROPIC_API_KEY` when empty. |
-| `ANTHROPIC_ANTIGRAVITY_URL` | text | *(none)* | Endpoint for `antigravity` mode. **No default** — you must set it or the mode refuses to start. |
-| `MODEL` | choice | `sonnet` | The model to run: a short alias (`opus`, `sonnet`, `haiku`) or a full model ID. See [Choosing a model](#choosing-a-model). |
-| `CLAUDE_MODEL_OPUS_ID_OVERRIDE` / `CLAUDE_MODEL_SONNET_ID_OVERRIDE` / `CLAUDE_MODEL_HAIKU_ID_OVERRIDE` | text | *(empty)* | Pin a specific model version to an alias. See [Model overrides](#model-overrides). |
-| `STREAMING` | bool | `0` | `0` = one complete response per turn, `1` = stream server-sent events. |
-| `THINKING` / `THINKING_BUDGET` | bool / text | `1` / `10000` | Extended-thinking toggle and its token budget. |
-| `USAGE_SPEED_ESTIMATE` | bool | `0` | Opt-in client-side speed estimate in the status bar. See [Streaming and speed estimates](#streaming-and-speed-estimates). |
+All four speak the same wire protocol — the Anthropic Messages API with an `x-api-key` header — which is why the mode is just a key-and-URL choice.
 
 ---
 
-## Guided setup: the `scorpiox-anthropic-login` wizard
+## Configure it
 
-Instead of hand-editing a profile file, you can run a guided wizard that asks for the pieces, validates them, and writes a ready-to-use named profile:
+### The guided way: `scorpiox-anthropic-login`
 
-```bash
+The fastest path is the setup wizard:
+
+```
 scorpiox-anthropic-login
 ```
 
-The wizard walks through exactly the configuration on this page, in order:
+It asks a handful of questions, validates as it goes, and writes a ready-to-use profile:
 
-1. **Auth variant** — pick `official`, `custom`, `zai`, or `antigravity`.
-2. **Messages URL** — required for `custom` and `antigravity`; the rest use their built-in defaults.
-3. **API key** — entered masked; written with `0600` permissions.
-4. **Model** — fetched live from `{origin}/v1/models` where the endpoint supports it, so you can pick by number or type an exact ID; otherwise typed, defaulting to `sonnet`.
-5. **Live test** — one tiny `/v1/messages` completion through the final configuration (it costs tokens, so it always asks first and skips by default).
-6. **Write the profile** and print the switch hint.
+1. **Auth variant** — official, custom URL, Z.AI, or Antigravity.
+2. **API key** — masked input, written with `0600` permissions.
+3. **Custom URL** — only asked for the `custom` mode; must end in a Messages-API path.
+4. **Model** — fetched live from `{origin}/v1/models` where reachable (official api.anthropic.com and most proxies list models), so typos are impossible; typing by hand also works, defaulting to `sonnet`.
+5. **Live test** — one tiny completion is sent through the exact final configuration before anything is saved.
+6. **Profile written** — activate it with `/profile anthropic`, or give the wizard its own name: `scorpiox-anthropic-login --name <profile>`.
 
-By default the profile is named `anthropic` and lands at `~/.claude/scorpiox-env/anthropic.txt`. Change the name with `--name <profile>` (it writes `<profile>.txt`). Switch to it in a session with `/profile <name>` — or set `ACTIVE_PROFILE=<name>`.
+There is no OAuth anywhere in this flow: Claude *account* sign-in belongs to the Claude Code provider. This wizard configures API-key setups only.
 
-| Invocation | What it does |
-|------------|--------------|
-| `scorpiox-anthropic-login` | Interactive wizard (profile `anthropic`) |
-| `scorpiox-anthropic-login --name <p>` | Same wizard, writes profile `<p>.txt` |
-| `scorpiox-anthropic-login --status` | Profile state as JSON (no tokens) — for machine mode |
-| `scorpiox-anthropic-login --start` | Machine mode: emits the form schema as JSON |
-| `scorpiox-anthropic-login --finish -` | Machine mode: reads the answers as one JSON object on stdin, validates, writes the profile |
-| `scorpiox-anthropic-login --cancel` | Machine mode: no pending state to clean up |
-| `--force` | Overwrite an existing profile instead of refusing |
-| `--help` / `--version` | Usage / version |
+### The manual way: `scorpiox-env.txt`
 
-> **Wizard, not a login.** There is nothing to sign in to — the Anthropic provider authenticates with a key, not an OAuth session. The wizard just replaces hand-editing with validation: it checks that a URL is present where one is required, that the key is non-empty, and that the model is a real ID. (The *account* OAuth flow is `scorpiox-claudecode-login` under `PROVIDER=claude_code` — a different tool entirely.)
-
----
-
-## Auth provider modes
-
-`ANTHROPIC_AUTH_PROVIDER` decides which key is used and which URL is hit. The default is `official`, and an empty or unrecognized value falls back to `official` too.
-
-| Mode | Key used | Endpoint used | Model behavior |
-|------|----------|---------------|----------------|
-| `official` (default) | `ANTHROPIC_API_KEY` | The built-in Anthropic Messages URL (`https://api.anthropic.com/v1/messages`) | Aliases resolve to the compiled Claude IDs |
-| `custom` | `ANTHROPIC_API_KEY` | `ANTHROPIC_API_URL` — your endpoint, your rules | Aliases resolve to the compiled Claude IDs |
-| `zai` | `ANTHROPIC_ZAI_KEY`, falling back to `ANTHROPIC_API_KEY` | `ANTHROPIC_ZAI_URL`, defaulting to `https://api.z.ai/api/anthropic/v1/messages` | **Every request is rewritten to `glm-5`** |
-| `antigravity` | `ANTHROPIC_ANTIGRAVITY_KEY`, falling back to `ANTHROPIC_API_KEY` | `ANTHROPIC_ANTIGRAVITY_URL` (**must be set**) | Aliases map to `*thinking` variants |
-
-### `official` — the Anthropic API
-
-The default. Set nothing extra beyond the key:
+Every setting is a `KEY=VALUE` line in a `scorpiox-env.txt` file — see [Configuration and Profiles](scorpiox-env.md) for the full cascade (global, user, project, and profile layers). A minimal official-API file is two lines:
 
 ```
+# ~/.claude/scorpiox-env.txt
 PROVIDER=anthropic
-ANTHROPIC_AUTH_PROVIDER=official
 ANTHROPIC_API_KEY=sk-ant-...
-MODEL=sonnet
 ```
 
-The endpoint is Anthropic's Messages API. Each request carries `content-type: application/json`, `accept: application/json`, an `anthropic-version` header, and your key as `x-api-key`. There are no CLI-emulating headers and no subscription beta flags — this is the plain API surface, which is exactly what makes an ordinary API key the right credential for it.
-
-### `custom` — your own endpoint
-
-Same key shape, but you decide the URL. This is the mode for a self-hosted Anthropic-compatible gateway: a load-balancing front, a corporate relay, a recording test double, or a multi-tenant router that expects one path per tenant.
+A custom-endpoint file adds one URL:
 
 ```
 PROVIDER=anthropic
 ANTHROPIC_AUTH_PROVIDER=custom
-ANTHROPIC_API_KEY=your-gateway-key
-ANTHROPIC_API_URL=https://llm-gateway.internal.example.com/v1/messages
-MODEL=sonnet
+ANTHROPIC_API_URL=https://gateway.internal.example.com/v1/messages
+ANTHROPIC_API_KEY=sk-ant-...
 ```
 
-Two things to get right:
+The keys you are most likely to touch:
 
-- **The URL is the full endpoint, path included.** SCORPIOX CODE sends it as-is and appends nothing. `https://llm-gateway.internal.example.com/v1/messages` is correct; `https://llm-gateway.internal.example.com` is not.
-- **The key is whatever your endpoint expects.** It still goes out as `x-api-key`, so a gateway that checks a different header needs to be the thing that translates.
+| Key | Meaning | Default |
+|-----|---------|---------|
+| `PROVIDER` | Set to `anthropic` to activate this backend | — |
+| `ANTHROPIC_AUTH_PROVIDER` | `official`, `custom`, `zai`, or `antigravity` | `official` |
+| `ANTHROPIC_API_KEY` | API key for official and custom modes | empty |
+| `ANTHROPIC_API_URL` | Full Messages-API URL (used in `custom` mode) | `https://api.anthropic.com/v1/messages` |
+| `ANTHROPIC_ZAI_KEY` / `ANTHROPIC_ZAI_URL` | Z.AI proxy credentials and endpoint | `https://api.z.ai/api/anthropic/v1/messages` |
+| `ANTHROPIC_ANTIGRAVITY_KEY` / `ANTHROPIC_ANTIGRAVITY_URL` | Antigravity proxy credentials and endpoint | empty |
+| `MODEL` | Short alias (`opus`, `sonnet`, `haiku`) or a full model ID | `sonnet` |
+| `STREAMING` | `1` = server-sent events streaming | `0` |
+| `THINKING` | `1` = extended thinking enabled | `1` |
+| `ANTHROPIC_SYSTEM_PROMPT` | Override the built-in system prompt | built-in |
 
-Whatever the endpoint is, the request body is standard Anthropic Messages JSON: `model`, `max_tokens`, `stream`, an optional `thinking` block, a `system` array, `messages`, and `tools` when tools are on. Any server that accepts that shape works.
+In `custom` mode, `ANTHROPIC_API_URL` is the complete request URL, including the `/v1/messages` path — not just an origin.
 
-### `zai` — the Z.AI proxy
-
-Z.AI exposes an Anthropic-compatible surface with its own key and endpoint:
-
-```
-PROVIDER=anthropic
-ANTHROPIC_AUTH_PROVIDER=zai
-ANTHROPIC_ZAI_KEY=your-zai-key
-MODEL=sonnet
-```
-
-`ANTHROPIC_ZAI_URL` already has a working default (`https://api.z.ai/api/anthropic/v1/messages`), so you normally leave it alone and set only the key. In this mode every request is rewritten to the model `glm-5` regardless of the alias you set — the alias still records your *intent*, but the ID on the wire is fixed.
-
-### `antigravity` — the Antigravity proxy
-
-Antigravity uses its own key and endpoint and a different family of model IDs. There is **no default URL** for this mode, so you must set it:
-
-```
-PROVIDER=anthropic
-ANTHROPIC_AUTH_PROVIDER=antigravity
-ANTHROPIC_ANTIGRAVITY_KEY=your-key
-ANTHROPIC_ANTIGRAVITY_URL=https://your-antigravity-endpoint/v1/messages
-MODEL=sonnet
-```
-
-If the Antigravity URL is empty the provider stops and reports that it is not configured rather than guessing a default. The aliases map onto the proxy's thinking-style model IDs — see [Model behavior by mode](#model-behavior-by-mode).
+Never commit API keys to a project-level environment file; keep them in your user-level file or in real environment variables.
 
 ---
 
 ## Choosing a model
 
-`MODEL` accepts either a short alias or a full model ID. In `official` and `custom` modes the aliases resolve to these compiled-in IDs at this commit:
+`MODEL` accepts two forms:
 
-| `MODEL` value | Resolves to |
-|---------------|-------------|
-| *(empty)* | `claude-sonnet-4-6` (the provider default `sonnet`) |
-| `opus` | `claude-opus-4-6` |
-| `sonnet` | `claude-sonnet-4-6` |
-| `haiku` | `claude-haiku-4-5-20251001` |
-| any other value | passed through as-is |
+- **Short aliases** — `opus`, `sonnet`, `haiku`. These resolve to specific pinned model versions (at this commit: Opus resolves to `claude-opus-4-6`, Sonnet to `claude-sonnet-4-6`, Haiku to `claude-haiku-4-5-20251001`). Aliases are stable across releases in the sense that you never edit config when a new point release lands.
+- **Full model IDs** — passed through exactly as written, so you can pin any version your endpoint offers, including models not covered by an alias.
 
-Anything that is not one of the three aliases — for example `claude-opus-4-6` or a newer ID your account has access to — is sent to the endpoint unchanged. That is how you run a model version the compiled defaults do not know about without editing anything.
-
-### Model overrides
-
-Pin a specific version to each alias with the override keys:
-
-- `CLAUDE_MODEL_OPUS_ID_OVERRIDE`
-- `CLAUDE_MODEL_SONNET_ID_OVERRIDE`
-- `CLAUDE_MODEL_HAIKU_ID_OVERRIDE`
-
-When set, an override replaces the compiled-in ID for that alias — so `MODEL=opus` resolves to your pinned version instead of the built-in one. Full model IDs written directly in `MODEL` are never overridden; they pass through as-is. Leave an override empty to keep the compiled default.
-
-### Model behavior by mode
-
-The alias-to-ID mapping depends on the auth provider:
-
-| Mode | `opus` | `sonnet` | `haiku` | Full ID in `MODEL` |
-|------|--------|----------|---------|--------------------|
-| `official` / `custom` | `claude-opus-4-6` | `claude-sonnet-4-6` | `claude-haiku-4-5-20251001` | passed through |
-| `antigravity` | `claude-opus-4-5-thinking` | `claude-sonnet-4-5-thinking` | `claude-sonnet-4-5-thinking` | passed through |
-| `zai` | `glm-5` | `glm-5` | `glm-5` | `glm-5` (every request) |
-
-Switch models at runtime without editing any file with the in-session `/model` command, or set a standing default in your profile. `/model` takes the same values as `MODEL`.
-
----
-
-## Streaming and speed estimates
-
-`STREAMING=0` (the default) sends one request and parses one complete response. `STREAMING=1` asks the endpoint for server-sent events instead; the response is parsed the same way either way, so the only practical difference is how the endpoint delivers the body.
-
-Pair streaming with the opt-in speed estimate to get live figures in the status bar:
+If your endpoint serves different versions than the pinned defaults, you can override what each alias resolves to without changing `MODEL`:
 
 ```
-STREAMING=1
-USAGE_SPEED_ESTIMATE=1
+CLAUDE_MODEL_OPUS_ID_OVERRIDE=claude-opus-4-5
+CLAUDE_MODEL_SONNET_ID_OVERRIDE=claude-sonnet-4-5-20250514
+CLAUDE_MODEL_HAIKU_ID_OVERRIDE=claude-haiku-4-5
 ```
 
-With both set, SCORPIOX CODE times the first token arriving and reports prompt and generation throughput (`~pp` and `~tg`) based on the tokens the endpoint reports. Where a provider publishes no timings — which is typical of hosted APIs and custom gateways — this is the only source of those numbers. Without `STREAMING=1` you get an end-to-end figure instead. Server-reported timings, when an endpoint does supply them, always win and are never overwritten. The estimate is skipped for any request that had to be retried, so a backoff-and-retry sequence never pollutes the measurement.
+Overrides apply only when you use an alias (`-m opus` and friends); full model IDs always pass through untouched.
+
+The `zai` and `antigravity` modes map model names on the wire themselves: Z.AI routes every request to `glm-5`, and Antigravity maps the short aliases to its thinking-variant model IDs (`claude-opus-4-5-thinking`, `claude-sonnet-4-5-thinking`). You still write the short alias; the mapping happens automatically.
 
 ---
 
-## Retries and transient errors
+## Claude Code vs. Google Cloud Claude vs. direct API key
 
-The provider retries transient failures on its own, up to ten attempts with an exponential backoff that doubles from one second and caps at a minute, plus jitter so many agents do not retry in lockstep. These statuses are treated as transient:
+SCORPIOX CODE offers three Claude paths. They reach overlapping models through completely different billing and auth models:
 
-| Status | Meaning |
-|--------|---------|
-| `429` | Rate limited |
-| `500` | Internal server error |
-| `502` | Bad gateway |
-| `503` | Service unavailable |
-| `529` | Site overloaded |
-| `403` | Forbidden, when it is transient auth or proxy trouble |
-
-Anything else is reported immediately as an error with the status and the response body, so a bad key or an unknown model fails fast instead of burning ten retries on it. Above the provider retries, the agent loop has its own wider retry policy for long runs — see [Configuration and Profiles](scorpiox-env.md) for the `AGENT_RETRY_*` keys if you need to tune that.
-
----
-
-## What a request looks like
-
-For each turn SCORPIOX CODE builds one Messages API request:
-
-1. **Model** — the resolved ID from [Choosing a model](#choosing-a-model).
-2. **System prompt** — sent as two text blocks, each marked as ephemeral cache control so the provider can reuse the prefix between turns.
-3. **Messages** — the conversation, with consecutive same-role entries grouped, and a cache breakpoint on the last block of each role.
-4. **Thinking** — an extended-thinking block with `THINKING_BUDGET` when thinking is on.
-5. **Tools** — the tool definitions when `TOOLS=1`, with the same cache treatment on the first turn.
-
-The response comes back as content blocks with a stop reason and a usage object. Token counts are shown in the session status: input, output, and the cache read and cache write figures, which is exactly what you need to check what a turn actually cost.
-
----
-
-## Anthropic provider vs. the other Claude paths
-
-It is easy to confuse the three because they all run Claude models. Here is the difference:
-
-| | **Anthropic provider** (this page) | **Claude Code provider** | **Google Cloud Claude provider** |
+| | `claude_code` | `google_claude` | `anthropic` |
 |---|---|---|---|
-| `PROVIDER` value | `anthropic` | `claude_code` | `google_claude` |
-| **Authentication** | `ANTHROPIC_API_KEY` sent as `x-api-key` | OAuth session login (`scorpiox-claudecode-login`) | Google Cloud Claude session |
-| **Billing** | Pay-per-token API usage on your key | Your Claude / Claude Code subscription allowance | Your Google Cloud plan |
-| **Endpoint** | `ANTHROPIC_API_URL` (default `api.anthropic.com/v1/messages`) | `api.anthropic.com/v1/messages?beta=true` (or the SCORPIOX proxy) | Google's Claude endpoint |
-| **Model key** | `MODEL` | `MODEL` | `GOOGLE_CLAUDE_MODEL` |
-| **Redirectable to your own URL** | Yes — `custom` mode, plus `zai` and `antigravity` proxy modes | No — the Claude Code surface only | No |
-| **Best for** | Pay-as-you-go API access and custom endpoints | People who already pay for Claude / Claude Code | People on a Google Cloud Claude plan |
+| **What you authenticate with** | Claude subscription via OAuth | Google account OAuth (AI Pro subscription) | Anthropic API key (`x-api-key`) |
+| **Billing** | Your Claude subscription allowance | Your Google subscription | Pay-per-token against your Anthropic (or proxy) account |
+| **Endpoint** | Anthropic API, OAuth Bearer token | Google's Cloud Code backend | Any Messages-API URL you choose |
+| **Login tool** | `scorpiox-claudecode-login` | Google OAuth flow | `scorpiox-anthropic-login` |
+| **Best for** | Subscription holders who want predictable monthly cost | Google AI Pro subscribers | Metered API access, proxies, and full endpoint control |
 
-Rule of thumb: **API key or custom endpoint, use `anthropic`. A Claude / Claude Code seat, use `claude_code`. A Google Cloud Claude plan, use `google_claude`.**
+Practical guidance:
 
-The Anthropic and Claude Code providers both reach Anthropic's Messages API, but with different credentials, different headers, and different billing. Only the Anthropic provider can be pointed at a non-Anthropic URL.
+- **Have a Claude subscription?** Use `PROVIDER=claude_code` and let the subscription cover you.
+- **Have an Anthropic console key, or a gateway?** Use `PROVIDER=anthropic` — this page.
+- **Have a Google AI Pro subscription?** Use `PROVIDER=google_claude` to run Claude models through Google's backend.
+
+You can keep all three configured as named profiles and switch per project with `/profile` or per session with `/use`.
 
 ---
 
-## Gotchas
+## Verifying the connection
 
-- **`ANTHROPIC_API_URL` is a full endpoint, not an origin.** It includes the path — the reference value is `https://api.anthropic.com/v1/messages`. This is the opposite convention from the OpenAI provider's `OPENAI_BASE_URL`, which is an origin with no path. A missing `/v1/messages` is the most common custom-endpoint failure.
-- **`antigravity` has no default URL.** You must set `ANTHROPIC_ANTIGRAVITY_URL`. If it is empty the provider reports the URL as unconfigured instead of guessing.
-- **Proxy keys fall back to `ANTHROPIC_API_KEY`.** In `zai` and `antigravity` modes, an empty dedicated key (`ANTHROPIC_ZAI_KEY` / `ANTHROPIC_ANTIGRAVITY_KEY`) makes the provider use `ANTHROPIC_API_KEY`. Set the dedicated key deliberately — a silent fallback is easy to miss.
-- **`zai` rewrites every model to `glm-5`.** The alias you set in `MODEL` is intent-only; the on-the-wire ID is always `glm-5` in that mode.
-- **`antigravity` aliases map to `*thinking` variants.** `sonnet` and `haiku` both become `claude-sonnet-4-5-thinking`; only `opus` becomes `claude-opus-4-5-thinking`.
-- **`MODEL` defaults to `sonnet`.** Leave it unset and requests ask for `claude-sonnet-4-6`. Set it to a model the endpoint actually serves, or pass a full model ID.
-- **The OS environment variable wins.** An `ANTHROPIC_API_KEY` exported in your shell beats any value in a file — useful for one-off runs, easy to forget an hour later.
-- **The wizard's live test costs tokens.** It runs one real completion, so it always asks first and skips by default. The profile is written even if the test fails — fix and re-run if needed.
-- **Traffic is logged locally.** Requests and responses are written under the session's `traffic/` directory for inspection. See [Traffic Logging](traffic-logging.md).
+Before starting a session, you can prove the whole path with plain `curl`:
+
+```
+curl https://api.anthropic.com/v1/messages \
+  -H "x-api-key: $ANTHROPIC_API_KEY" \
+  -H "anthropic-version: 2023-06-01" \
+  -H "content-type: application/json" \
+  -d '{"model":"claude-sonnet-4-6","max_tokens":16,"messages":[{"role":"user","content":"ping"}]}'
+```
+
+If that answers, SCORPIOX CODE will too — it makes the same call under the hood. Inside a session, `/config` shows the active provider keys, and the wizard's live test exercises one real completion end to end before the profile is saved.
 
 ---
 
 ## Quick reference
 
-| Goal | What to set |
-|------|-------------|
-| Guided setup | `scorpiox-anthropic-login` (or `--name <profile>`) |
-| Official Anthropic API | `PROVIDER=anthropic` + `ANTHROPIC_API_KEY` |
-| Custom endpoint | `+ ANTHROPIC_AUTH_PROVIDER=custom` + `ANTHROPIC_API_URL` |
-| Z.AI proxy | `+ ANTHROPIC_AUTH_PROVIDER=zai` + `ANTHROPIC_ZAI_KEY` |
-| Antigravity proxy | `+ ANTHROPIC_AUTH_PROVIDER=antigravity` + `ANTHROPIC_ANTIGRAVITY_KEY` + `ANTHROPIC_ANTIGRAVITY_URL` |
-| Pick a model | `MODEL=sonnet` (or `opus` / `haiku` / a full ID) |
-| Pin a version | `CLAUDE_MODEL_*_ID_OVERRIDE` |
-| Switch mid-session | `/model <name>` |
-| Switch profiles | `/profile <name>` (or `ACTIVE_PROFILE=<name>`) |
-| Status-bar speed figures | `STREAMING=1` + `USAGE_SPEED_ESTIMATE=1` |
+```
+scorpiox-anthropic-login              # guided setup: pick mode, test, write profile
+/profile anthropic                    # activate the profile the wizard wrote
+```
 
-Pick your mode, set the key (and the URL where there is no default), choose a model, and go.
+```
+# Direct official API — two lines
+PROVIDER=anthropic
+ANTHROPIC_API_KEY=sk-ant-...
 
----
+# Custom gateway — three settings
+PROVIDER=anthropic
+ANTHROPIC_AUTH_PROVIDER=custom
+ANTHROPIC_API_URL=https://gateway.internal.example.com/v1/messages
+ANTHROPIC_API_KEY=sk-ant-...
+```
 
-## See also
-
-- [Configuration and Profiles](scorpiox-env.md)
-- [Using Claude Code CLI Subscription in SCORPIOX CODE](claude-code-provider.md)
-- [API Traffic Logging and Complete Remote Call Transparency](traffic-logging.md)
+That is the whole surface. One provider key, one auth mode, one URL when you need it — and any Anthropic Messages API endpoint becomes the engine behind SCORPIOX CODE.

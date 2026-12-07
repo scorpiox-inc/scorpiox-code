@@ -6,7 +6,7 @@ SCORPIOX CODE takes the opposite approach: **deterministic, line-addressed editi
 
 And the part that matters most: **nothing is forced.** These tools are the high-precision options the agent reaches for first. Your `sed`, your `awk`, your `perl -pi`, your Python scripts, your editor, your `git apply` — they all keep working. No sandbox, no locked tool list, no "the only way to touch this file is through our API."
 
-Docs for SCORPIOX CODE @ `655c38f`.
+Docs for SCORPIOX CODE @ `656a040`.
 
 > **The whole idea in one line:** read a file to get real line numbers, describe the edit as `LINE start-end` blocks in a plain-text replacements file, apply it with one command, and see the exact changed lines printed back instantly — with your encoding, BOM, and line endings preserved byte for byte.
 
@@ -180,4 +180,4 @@ The honest framing: fuzzy formats can work — for the easy files, on the easy d
 
 ---
 
-*Docs for SCORPIOX CODE @ `655c38f` — deterministic line-based editing, full tool freedom, zero fuzzy matches.*
+*Docs for SCORPIOX CODE @ `656a040` — deterministic line-based editing, full tool freedom, zero fuzzy matches.*

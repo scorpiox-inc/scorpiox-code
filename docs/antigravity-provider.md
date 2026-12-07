@@ -4,8 +4,8 @@ Have a Google Antigravity CLI subscription (the free "Antigravity Starter Quota"
 
 This page walks through the **OAuth 2.0 PKCE login**, how the token is stored and kept fresh, how to switch between the two Antigravity models (Gemini and Claude-via-Google), and how Antigravity subscription access differs from the standard Google Cloud API-key provider.
 
-Docs for SCORPIOX CODE @ `abaad58`.
-Source of truth: `scorpiox-antigravity-login.c`, `scorpiox-google-fetchtoken.c`, `sx_provider_google_gemini.c`, `sx_provider_google_claude.c`, and `sx_provider_gemini_vertex.c` at commit `abaad58`.
+Docs for SCORPIOX CODE @ `656a040`.
+Source of truth: `scorpiox-antigravity-login.c`, `scorpiox-google-fetchtoken.c`, `sx_provider_google_gemini.c`, `sx_provider_google_claude.c`, and `sx_provider_gemini_vertex.c` at commit `656a040`.
 
 ---
 

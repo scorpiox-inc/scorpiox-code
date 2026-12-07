@@ -1,92 +1,96 @@
-# Sub-Agents and Agent Swarms
+# Sub-Agents and Agent Swarms: Launching, Peeking, and Orchestrating Parallel Agents
 
-You want a second agent auditing the auth code while the first one refactors the UI — or six agents fanning out over six modules at once. You do not want to babysit terminal windows, and you do not want a swarm of agents clobbering each other's files.
+One agent is great at one task. Real work rarely is one task: an API refactor, a test sweep, and a docs pass can all run at the same time if each gets its own agent. SCORPIOX CODE ships a built-in skill, `preferred-sub-agents`, that teaches the agent exactly how to spawn **sub-agents** — additional SCORPIOX CODE or third-party harness sessions running in parallel — using `scorpiox-multiplexer` as the terminal multiplexer, with a `tmux` fallback on Unix. Once they are running, you need to peek at them without attaching, tell them what to do, keep them from clobbering each other's files, and clean up after. This page covers all of it.
 
-SCORPIOX CODE ships this as a **built-in skill: `preferred-sub-agents`**. It is loaded automatically in every session and teaches the agent the exact recipes for spawning sub-agents, peeking at them while they work, orchestrating swarms, and cleaning up afterwards — using the tools you already have: `scorpiox-multiplexer` (a.k.a. `sxmux`) and the `sx` CLI. The agent follows it without you writing a single word of instructions.
+Docs for SCORPIOX CODE @ `656a040`.
 
-Docs for SCORPIOX CODE @ `41b090b`.
-
-> **The whole idea in one line:** one built-in skill that tells the agent how to launch a sub-agent in its own multiplexer session, send it a task, peek at its screen until it is done, and tear it down — alone or in a swarm.
+> **The whole idea in one line:** spawn one detached, tagged terminal session per sub-agent, drive it with literal `send-keys` plus `Enter`, tag every session so SCORPIOX BOT can route it, and isolate parallel workers with worktrees or disjoint repo ownership.
 
 ---
 
-## The two building blocks
+## How it works: the built-in `preferred-sub-agents` skill
 
-Every sub-agent lives in a **multiplexer session** (an isolated terminal) and runs inside a **harness** (the agent CLI that actually does the work). SCORPIOX CODE has clear preferences for both:
+`preferred-sub-agents` is one of SCORPIOX CODE's built-in skills — instructions that ship with the binary and load on demand, exactly when the agent decides it needs them. For skills generally, see [Skills in SCORPIOX CODE](skills-system.md). What the skill does is turn your assistant into an *orchestrator*: when a task benefits from parallel workers, it can
 
-| Building block | Preferred | Fallback / alternatives |
-|---|---|---|
-| Multiplexer | `scorpiox-multiplexer` (`sxmux`) — cross-platform: Linux, macOS, and Windows (ConPTY); its daemon auto-starts on first use | `tmux` on Linux/macOS only, if `scorpiox-multiplexer` is not installed |
-| Harness | `sx` — supports config profiles via `-e ACTIVE_PROFILE=<name>` or live `/use <name>` | External harnesses: `claude`, `codex`, `agy`, `opencode` — same multiplexer commands, different command on the keyboard |
+1. create a **detached `scorpiox-multiplexer` session** per worker,
+2. **tag** each session with metadata (`@role`, `@task`, `@harness`, `@bot_harness`),
+3. launch an agent harness inside it — SCORPIOX CODE's own `sx`, or an official third-party CLI (`agy`, `codex`, `claude`, `opencode`, `grok`),
+4. send tasks, peek at progress, and clean up.
 
-The built-in skill enforces these preferences by default, and the agent swaps in an external harness when you or the task ask for one.
+There are three deployment tiers, and none of the first two require any containers:
 
----
+- **Tier 1 — zero-container local (default).** `scorpiox-multiplexer` works identically on Windows (ConPTY + PowerShell), macOS, and Linux, for both `sx` and third-party CLIs. No Docker, Podman, WSL, or VM needed.
+- **Tier 2 — env-isolated multi-account.** Several harnesses support per-account home/config directories via environment variables (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, or `sx -e ACTIVE_PROFILE=<name>`), so one machine can host several accounts, each in its own multiplexer session.
+- **Tier 3 — optional Linux containers.** For full filesystem/HOME isolation of CLIs that keep credentials under `$HOME`, the Linux-only `scorpiox-unshare` skill provides unprivileged containers. See the [containers and unshare documentation](../abaad58/en/unshare.md).
 
-## How the agent picks a profile
+## Launching a sub-agent
 
-Profiles are named configuration sets — a mode that overrides only the keys it names (see [Configuration and Profiles](scorpiox-env.md)). For sub-agents they matter because a worker might need a different provider, model, or budget than your interactive session.
+### Create a wide, detached session
 
-The agent discovers available profiles by listing the profile folder:
+Create the session detached, in the worker's working directory, and make it wide — the default `80x24` size wraps terminal UI output:
 
 ```bash
-# Linux / macOS
-ls ~/.claude/scorpiox-env/
-
-# Windows (PowerShell)
-Get-ChildItem "$env:USERPROFILE\.claude\scorpiox-env" -Name
+scorpiox-multiplexer new -s sub-worker1 -d -c /path/to/repo -x 160 -y 48
 ```
 
-It can check the current profile with `scorpiox-config --get ACTIVE_PROFILE`. **It will not switch a sub-agent onto a paid or expensive profile without your approval.**
+On Windows (PowerShell), the command is the same with a Windows path:
 
----
+```powershell
+scorpiox-multiplexer new -s sub-worker1 -d -c C:\path\to\repo -x 160 -y 48
+```
 
-## Spawning a sub-agent
+### Tag the session
 
-The recipe is: one detached session at wide dimensions, then a **two-step literal `send-keys`** that launches the harness.
-
-Why the two-step form? Two reasons baked into the skill:
-
-- **Wide dimensions** (`-x 160 -y 48`): the default `80x24` wraps TUI output and mangles the agent's screen.
-- **Literal text + separate `Enter`**: compound shell commands passed as positional arguments to `new` break on Windows (`CreateProcessA` skips the shell and caps command length), and literal sending avoids PTY escaping and wrapping issues.
+Tagging turns `ls --json` into an instant status board and lets SCORPIOX BOT route each session to its dedicated harness UI:
 
 ```bash
-# 1. Create a detached session in the target working directory
-scorpiox-multiplexer new -s sub-worker1 -d -c /path/to/repo -x 160 -y 48
-
-# 2. Optional: tag the session with metadata (visible in `ls --json`)
-#    On Windows PowerShell, quote "@role" so PowerShell does not treat @ as splatting
 scorpiox-multiplexer set-option -t sub-worker1 @role researcher
 scorpiox-multiplexer set-option -t sub-worker1 @harness sx
+scorpiox-multiplexer set-option -t sub-worker1 @bot_harness scorpiox
+```
 
-# 3. Launch the harness from frame 0 (profile form preferred)
+The `@bot_harness` value names the UI to route to: `scorpiox`, `agy`, `codex`, `claude`, `opencode`, or `grok`.
+
+On PowerShell, quote the `@option` names so PowerShell does not parse `@` as a splatting operator:
+
+```powershell
+scorpiox-multiplexer set-option -t sub-worker1 "@role" researcher
+scorpiox-multiplexer set-option -t sub-worker1 "@harness" sx
+scorpiox-multiplexer set-option -t sub-worker1 "@bot_harness" scorpiox
+```
+
+### Start the agent
+
+Always launch the harness with a **two-step literal send**: send the command text, then send `Enter` as a separate call. Never pass compound shell commands as a positional argument to `new` — on Windows the process API skips the shell and caps command length.
+
+Start SCORPIOX CODE with a config profile:
+
+```bash
 scorpiox-multiplexer send-keys -t sub-worker1 -l "sx -e ACTIVE_PROFILE=<profile>"
 scorpiox-multiplexer send-keys -t sub-worker1 Enter
 ```
 
-To launch with your default configuration, or to launch an external harness instead, the same two-step form works with any command:
+Or start a third-party harness (matching the `@bot_harness` tag you set):
 
 ```bash
-# Default-config sx, or an external harness
-scorpiox-multiplexer send-keys -t sub-worker1 -l "sx"
-# scorpiox-multiplexer send-keys -t sub-worker1 -l "claude"
-# scorpiox-multiplexer send-keys -t sub-worker1 -l "codex"
-# scorpiox-multiplexer send-keys -t sub-worker1 -l "agy"
-# scorpiox-multiplexer send-keys -t sub-worker1 -l "opencode"
+scorpiox-multiplexer send-keys -t sub-worker1 -l "codex --dangerously-bypass-approvals-and-sandbox"
 scorpiox-multiplexer send-keys -t sub-worker1 Enter
 ```
 
-Before sending any task, the agent verifies the harness booted and is idle at its `>` prompt:
+Before sending any task, verify the agent booted and is idle at its prompt:
 
 ```bash
 scorpiox-multiplexer capturep -t sub-worker1 -p
 ```
 
----
+## Choosing what each worker runs: profiles and harnesses
 
-## Switching profiles on a running sub-agent
+### SCORPIOX CODE with profiles
 
-No restart needed. Inside an already-running, idle `sx` session, `/use <profile>` opens an argument-completion dropdown, so the agent sends **two `Enter`s** — the first accepts the completion, the second executes:
+`sx` is the preferred first-party harness. Which provider, model, and credentials it uses is decided by a **config profile** — a `<name>.txt` file in your `scorpiox-env` folder. Profiles are covered in depth in [Configuration and Profiles](scorpiox-env.md); for sub-agents there are two ways to set one:
+
+- **At launch:** `sx -e ACTIVE_PROFILE=<name>` picks the profile for that session only.
+- **Live, after launch:** send `/use <name>` to an idle session. `/use` opens an argument-completion dropdown, so send **two `Enter`s** — the first accepts the completion, the second executes:
 
 ```bash
 scorpiox-multiplexer send-keys -t sub-worker1 -l "/use <profile>"
@@ -94,35 +98,32 @@ scorpiox-multiplexer send-keys -t sub-worker1 Enter
 scorpiox-multiplexer send-keys -t sub-worker1 Enter
 ```
 
-It then peeks and confirms `Profile '<profile>' (session):` appeared on screen.
+Then peek and verify `Profile '<profile>' (session):` appears. To see which profiles exist, list the `scorpiox-env` folder (`ls ~/.claude/scorpiox-env/` on Unix, `Get-ChildItem "$env:USERPROFILE\.claude\scorpiox-env" -Name` on Windows) and check the current one with `scorpiox-config --get ACTIVE_PROFILE`. Don't move a sub-agent onto a paid or expensive profile without approval.
 
----
+### Third-party harnesses
+
+Use an official CLI — `agy`, `codex`, `claude`, `opencode`, `grok` — whenever you are asked to, or when a task should consume that vendor's native subscription quota rather than your API keys. Each harness has its own login flow and flags; the preferred-harness skills for `agy`, `codex`, `claude`, and the browser cover those details.
 
 ## Sending tasks
 
-Three rules the skill enforces for every keystroke:
+Two rules cover nearly everything:
 
-1. **Always `-l` (literal) for text**, and send `Enter` as a separate call.
-2. **Never send `C-m` to `scorpiox-multiplexer`** — it is typed literally there; always use `Enter`.
-3. Normal prompts need **one `Enter`**.
+- Always pass text with `-l` (literal), and send `Enter` as a separate call.
+- **Never send `C-m`** — it would be typed literally. Use `Enter`. A normal prompt needs one `Enter`.
 
-### Short prompt
+For a short prompt:
 
 ```bash
 scorpiox-multiplexer send-keys -t sub-worker1 -l "Audit src/auth.c for race conditions and summarize findings."
 scorpiox-multiplexer send-keys -t sub-worker1 Enter
 ```
 
-### Long or multi-line brief (recommended for real work)
-
-Write a self-contained task file — goal, context, constraints, and the exact report path — and send a one-line pointer. This sidesteps PTY escaping and wrapping entirely:
+For real work, use a **task file**: write a self-contained brief (goal, context, constraints, owned repos or paths, exact report path) to a file, then send a one-line pointer. This avoids PTY escaping and line-wrapping issues entirely:
 
 ```bash
 scorpiox-multiplexer send-keys -t sub-worker1 -l "Read /tmp/task-worker1.md and complete it. Write your report to /tmp/report-worker1.md."
 scorpiox-multiplexer send-keys -t sub-worker1 Enter
 ```
-
----
 
 ## Peeking and monitoring
 
@@ -134,38 +135,32 @@ scorpiox-multiplexer ls --json
 scorpiox-multiplexer capturep -t sub-worker1 -p
 ```
 
-Two etiquette rules:
+Two habits keep a swarm healthy:
 
-- **Do not interrupt working agents.** If `capturep` shows `Thinking...`, `Retrying...`, or an active tool call, leave it alone. Send follow-up input only when the agent is idle at the `>` prompt.
-- **Do not block with `sleep` loops.** The agent schedules a callback (e.g. 60–240s) to wake up, peek, and continue — the main session stays responsive.
+- **Do not interrupt working agents.** If the screen shows `Thinking...`, `Working...`, `Retrying...`, `esc to cancel`, or an active tool call, leave the session alone. Only send input when it is idle at the prompt.
+- **Guard login screens.** Always `capturep` before typing into a session. If it shows an OAuth, device-auth, or sign-in prompt (`Select login method`, `not signed in`, `authorization code`, `device code`, `Sign in`), do not type anything into it — stray keystrokes can abort the OAuth flow or log out an active token. Wait for authentication to finish.
 
----
+For periodic checks, do not block with `sleep` loops: schedule a callback (for example every 60–240 seconds) that wakes the orchestrator, peeks, and continues. See the [callbacks documentation](../abaad58/en/callbacks.md).
 
-## Running a swarm
+## Running a multi-agent swarm
 
-When you fan out multiple sub-agents in parallel, the skill follows four rules:
+When fanning out several sub-agents at once, four rules make the difference between a swarm and a pile-up:
 
-1. **Isolate code edits with `git worktree`.** Each editing worker gets its own worktree (`git worktree add ../repo-worker1 -b worker1`) so parallel agents never clobber each other's files or git index. Read-only research workers can share the repo directory. The full story is in the *git worktrees* page.
-2. **Name and tag every session.** A consistent prefix (`sub-api`, `sub-ui`, `sub-tests`) plus `set-option` tags (`@role`, `@task`, `@harness`) turns `ls --json` into an instant swarm status board.
-3. **A dedicated report file per worker.** Each worker writes to its own path (e.g. `/tmp/swarm-<role>-report.md`) and stops when done — you synthesize from files, not from six open terminals.
-4. **Fan out, then wait.** Spawn all workers first, schedule a callback to check, inspect outputs and diffs when idle, synthesize the results, and clean up.
+1. **Isolate edits.** Give each editing worker its own checkout. Prefer `git worktree` — `git worktree add ../repo-worker1 -b worker1` — whenever two workers need to edit the same repository concurrently; read-only research workers can share the directory. If workers share one real workspace instead, every task brief must name its owned repo or path prefix explicitly, and parallel workers must own **strictly disjoint** paths so they never clobber each other's files or git index. (SCORPIOX CODE's own session manager also isolates named sessions automatically — see [Managing Agent Sessions with scorpiox-tmux](../abaad58/en/scorpiox-tmux.md) and [Isolated Git Worktrees for Parallel Agent Sessions](../655c38f/en/git-worktrees.md).)
+2. **Name and tag every session.** Use a consistent prefix (`sub-api`, `sub-ui`, `sub-tests`) and tag with `@role`, `@task`, `@harness`, and `@bot_harness`, so `ls --json` is a live swarm status board and SCORPIOX BOT routes each session to its UI.
+3. **One dedicated report file per worker.** Each worker writes to its own path (e.g. `/tmp/swarm-<role>-report.md`) and stops when done.
+4. **Fan out, then wait.** Spawn all workers first, schedule a callback check, inspect outputs and diffs once they are idle, synthesize, and clean up.
 
----
+Two more orchestration rules worth knowing:
 
-## Safe cleanup
+- **One resident session per harness.** Keep one default session named after the harness (`sx`, `agy`, `codex`, `claude`) and spawn secondaries (`agy-2`, `codex-2`, `claude-2`) on demand only when there is quota headroom.
+- **Know when to `/clear`.** Always send `/clear` before dispatching a *new, unrelated* task to an idle resident session — it prevents stale context and wasted tokens. But **never** send `/clear` during a quota pause, rate-limit backoff, or transient network error: that wipes a conversation that simply needs to resume.
 
-- **Never kill your own session.** The agent checks `$SXMUX_SESSION` (`$env:SXMUX_SESSION` on Windows, `$TMUX` under the tmux fallback) before killing anything.
-- **Confirm the worker finished** and its report and commits are saved, then terminate. A graceful exit first (`C-c` or `/exit`) is optional:
+Never check quota or models by typing `/usage`, `/status`, or `/model` into a working session. Spawn a short-lived throwaway session (`usage-poll-$$` on Unix, `usage-poll-$PID` on PowerShell), inspect it, and kill it unconditionally when done.
 
-```bash
-scorpiox-multiplexer kill -t sub-worker1
-```
+## Fallback: tmux on Unix
 
----
-
-## Fallback: `tmux` (Unix only)
-
-If `scorpiox-multiplexer` is not installed on Linux/macOS, the skill falls back to `tmux` with equivalent commands:
+`scorpiox-multiplexer` is preferred and cross-platform — it works on Windows (ConPTY + PowerShell), macOS, and Linux, and auto-starts its daemon on first use. If it is not installed on Linux or macOS, `tmux` covers the same workflow:
 
 | Action | `scorpiox-multiplexer` (preferred) | `tmux` (fallback) |
 |---|---|---|
@@ -175,23 +170,26 @@ If `scorpiox-multiplexer` is not installed on Linux/macOS, the skill falls back 
 | Peek | `scorpiox-multiplexer capturep -t <n> -p` | `tmux capture-pane -t <n> -p` |
 | Kill | `scorpiox-multiplexer kill -t <n>` | `tmux kill-session -t <n>` |
 
-The full session-manager story — attaching, watching, remote sessions — is in [Managing Agent Sessions with scorpiox-tmux](scorpiox-tmux.md).
+## Cleaning up safely
+
+- **Never kill your own session.** Check `$SXMUX_SESSION` (or `$env:SXMUX_SESSION` on Windows, `$TMUX` under tmux) before killing anything.
+- Keep the default resident sessions unless you are recovering a broken terminal UI; close secondary (`<vendor>-2`) and ephemeral (`usage-poll-*`, `models-poll-*`) sessions when done.
+- Confirm the worker has finished and its report or commits are saved before terminating — optionally send `C-c` or `/exit` first, then `scorpiox-multiplexer kill -t sub-worker1`.
+
+## Opting out or overriding the skill
+
+Have your own sub-agent workflow? You can disable or replace the built-in skill without patching anything:
+
+- **Disable per project (git-tracked):** add `SKILL_PREFERRED_SUB_AGENTS=0` to `<project>/.claude/scorpiox-env.txt` (or `<project>/.scorpiox/scorpiox-env.txt`).
+- **Disable per user, profile, or run:** add `SKILL_PREFERRED_SUB_AGENTS=0` to `~/.claude/scorpiox-env.txt` or a profile `.txt`, or start a single run with `sx -e SKILL_PREFERRED_SUB_AGENTS=0`.
+- **Override the instructions:** create `.claude/skills/preferred-sub-agents/SKILL.md` in the project, or `~/.claude/skills/preferred-sub-agents/SKILL.md` for just yourself — project and user skills take priority over built-ins, exactly as described in [Skills in SCORPIOX CODE](skills-system.md).
 
 ---
 
-## Opting out or overriding
+## Related pages
 
-If your project or workflow has its own sub-agent conventions, you can disable or replace the built-in skill cleanly. The config cascade (see [Configuration and Profiles](scorpiox-env.md)) decides which layer wins:
-
-- **Disable per project (git-tracked):** add `SKILL_PREFERRED_SUB_AGENTS=0` to `<project>/.claude/scorpiox-env.txt` (or `<project>/.scorpiox/scorpiox-env.txt`). Every clone of the repo inherits it.
-- **Disable per user, per profile, or per run:** add `SKILL_PREFERRED_SUB_AGENTS=0` to `~/.claude/scorpiox-env.txt`, to a profile `.txt` file, or pass `sx -e SKILL_PREFERRED_SUB_AGENTS=0` for a single launch.
-- **Override the instructions:** drop a skill at `.claude/skills/preferred-sub-agents/SKILL.md` in the project (or in `~/.claude/skills/` for your user level). Project and user skills override built-ins — same name, higher layer wins. See the *skills system* page for how skill sources are resolved.
-
----
-
-## Related
-
-- [Configuration and Profiles](scorpiox-env.md) — how `ACTIVE_PROFILE`, profiles, and the `KEY=VALUE` cascade work
-- [Managing Agent Sessions with scorpiox-tmux](scorpiox-tmux.md) — the session dashboard and its headless CLI
-- *Isolated Git Worktrees for Parallel Agent Sessions* — worktree isolation for parallel agents
-- *Skills System* — built-in, project, and user skills and their precedence
+- [Skills in SCORPIOX CODE](skills-system.md) — how built-in skills like `preferred-sub-agents` load on demand, and how to override or disable them.
+- [Configuration and Profiles](scorpiox-env.md) — the `scorpiox-env.txt` cascade, `ACTIVE_PROFILE`, and live switching with `/use`.
+- [Managing Agent Sessions with scorpiox-tmux](../abaad58/en/scorpiox-tmux.md) — SCORPIOX CODE's own session dashboard for starting, peeking at, and killing agent sessions.
+- [Isolated Git Worktrees for Parallel Agent Sessions](../655c38f/en/git-worktrees.md) — why parallel workers on one repo need their own checkouts, and how sessions get them automatically.
+- [Bot VNC](bot-vnc.md) — viewing the desktops of the sessions you orchestrate here.

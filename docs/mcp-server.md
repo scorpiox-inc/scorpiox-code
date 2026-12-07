@@ -4,7 +4,7 @@ You have a set of tools your agents should be able to call — a script that que
 
 **scorpiox-server** skips all of that. It is the same single native binary you already use to serve sites and routes. You put your tools in a folder, point the binary at it, and every executable in that folder is now an MCP tool on a Streamable HTTP endpoint. Authentication (a static Bearer token or full OAuth 2.1 with PKCE), IP whitelisting, CORS restriction, process-tree cleanup on timeout, and git auto-deploy are all built in. No runtime to install on the host, no SDK to pin, no `node_modules` to audit. Works on Linux, macOS, and Windows from the same release.
 
-Docs for SCORPIOX CODE @ `abaad58`.
+Docs for SCORPIOX CODE @ `656a040`.
 
 > **The whole idea in one line:** one native binary, zero dependencies, cross-platform — the folder listing is the tool list, the `--schema` output is the tool description, the exit code is the error flag, and auth, IP lock, CORS, timeout cleanup, and git deploy are all flags.
 

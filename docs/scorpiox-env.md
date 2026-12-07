@@ -4,7 +4,7 @@ SCORPIOX CODE reads all of its settings — provider, model, tools, logging, per
 
 This page explains the configuration cascade (which file wins when several exist), how environment files work, and how named profiles let you keep several complete settings sets around and switch between them with `/profile` (saved switch) or `/use` (session-only switch).
 
-Docs for SCORPIOX CODE @ `85b11ac`.
+Docs for SCORPIOX CODE @ `656a040`.
 
 > **The whole idea in one line:** every setting is a `KEY=VALUE` line in a `scorpiox-env.txt` file, files stack from most general to most specific, and a named profile is just one more file stacked on top.
 
@@ -117,4 +117,4 @@ Both commands share the same conveniences:
 
 ---
 
-*Docs for SCORPIOX CODE @ `85b11ac`.*
+*Docs for SCORPIOX CODE @ `656a040`.*

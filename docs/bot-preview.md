@@ -1,33 +1,34 @@
 # Live Artifact Preview in SCORPIOX BOT Chat
 
-You are watching an agent work, and it just finished a PDF, a chart, an HTML page, or a report you actually want to read — without digging through the transcript or the file system. **Preview** in SCORPIOX BOT is a small floating window on the chat page that shows those artifacts to you while the agent keeps working: PDFs, HTML, images, and plain text, all rendered in place. Ask the agent to show a file, and it appears in the window. Rebuild the file, and the window updates.
+An agent just rebuilt your thesis PDF, rendered a dashboard as HTML, or generated a chart — and you want to *see* the result without leaving the chat. **Preview** in SCORPIOX BOT puts the file in a floating window on the chat page: PDFs, HTML pages, images and plain text, all updated live while the agent works. The viewer is bundled with SCORPIOX BOT, so the browser needs no plug-ins and no internet access.
 
-It is deliberately small: a title bar you can drag and resize, two rows of tabs, a viewer, and a footer of three controls. It renders what the agent has already published — nothing shows up until an artifact is published, and when an artifact is removed the offer stops.
+It is deliberately small: a title bar, a row of group tabs, a row of file tabs, the document itself, and a footer of controls. Nothing appears until an agent publishes an artifact — and when the artifact is withdrawn, the offer disappears.
 
-Docs for SCORPIOX CODE @ `655c38f`.
+Docs for SCORPIOX CODE @ `656a040`.
 
-> **The whole idea in one line:** an agent publishes files into the session's preview store, and SCORPIOX BOT renders them live in a floating window on the chat page — PDF, HTML, image, or text — switching between them with tabs.
+> **The whole idea in one line:** an agent publishes a file (PDF, HTML, text, image) into your session's preview store; SCORPIOX BOT lists it as tabs in a floating window on the chat page and refreshes it in place whenever the file changes — no download, no separate viewer.
 
 ---
 
 ## What it is (and what it is not)
 
-- **A live view of the session, not a copy.** The window reads the current bytes of whatever the agent pointed it at. When the agent rebuilds a file, the window reflects the new bytes — there is no "download it again" step.
-- **Four kinds, rendered safely.** PDFs, HTML, images, and plain text (including diffs and patches). HTML is rendered in a sandboxed frame with scripts disabled, so the content cannot reach back into the chat page.
-- **A group, organised into tabs.** One preview is a *group* of artifacts — for example a thesis PDF, its `.tex` source, and a chart. The group is a tab; each artifact inside it is a slot tab. You switch between them the way you switch between browser tabs.
-- **Two surfaces, one source.** The floating window on the chat page is the quick view. For the code itself — browsing the tree, editing, and the live **Changes** view of uncommitted work — the chat **Files** item opens the code workspace, whose full page opens in its own tab when you want it. Both read the same session state.
-- **Nothing until published.** The window opens empty ("Nothing to preview yet — ask the agent to preview a file") until the agent publishes something. Remove an artifact, and its tab and offer disappear.
+- **Live, not a snapshot.** The window always shows the current bytes of the published file. When the agent rebuilds the PDF or regenerates the chart, the preview updates in place.
+- **Four kinds, one window.** Each published item is rendered by its own viewer: **PDFs** as a scrolling page canvas, **HTML** as a page, **images** fitted to the window, and **plain text** as scrollable monospace text. Diffs published as `.patch` / `.diff` files are colour-coded with green additions, red deletions and blue hunk headers.
+- **Tabs, not one file.** Each group is a topic or project and becomes its own tab row; inside a group, each file is its own tab (a "slot"). Mix kinds freely — a PDF, the `.tex` source as text, and a chart PNG can sit side by side.
+- **Safe by default.** HTML is shown in a sandboxed frame with scripts disabled, so a published page can never run code in your browser. Static HTML/CSS is all that renders.
+- **Nothing until offered.** The window opens with "Nothing to preview yet" until an agent publishes a file. Remove the artifact and the tab is gone.
+- **Off by default.** The float is hidden until you switch it on from the chat **··· More** menu; your choice is remembered.
+- **Self-contained.** The PDF renderer is bundled with SCORPIOX BOT and served from the bot-web host — no CDN, no internet access needed by the viewer.
 
 ---
 
 ## Turning it on
 
-Preview is off by default. Open your SCORPIOX BOT chat, then:
+In your SCORPIOX BOT chat, open the **··· More** menu and choose **Preview** ("Live artifact preview float"). The window appears — empty at first, with the message "Nothing to preview yet" and a hint to ask the agent to preview a file.
 
-- **In the chat, from the ··· More menu:** choose **Preview** ("Live artifact preview float"). The window opens. Your choice is remembered on that device: close the tab and come back and the window is in the state you left it — if you had left it open, it opens again automatically when the chat page loads.
-- **To hide the menu item entirely:** under **Settings → Chat More Menu → Preview** ("Live artifact preview float (pdf/html/text)"). Switching it off hides the **Preview** entry from the chat ··· More menu.
-
-You can also turn it off and on again at any time from the ··· More menu, or simply close the window with the **×** in its title bar.
+- **Your choice is remembered.** Close the tab and come back and the float is in the state you left it (open or closed), including its position, size and whether it was maximised.
+- **To hide the menu item entirely:** under **Settings → Chat More Menu → Preview**. Switching it off removes **Preview** from the chat ··· More menu.
+- **Close it any time** with the **x** in the window's title bar.
 
 ---
 
@@ -35,71 +36,46 @@ You can also turn it off and on again at any time from the ··· More menu, or 
 
 When the window is open, it is a small panel you can move around the chat page.
 
-- **Move it.** Drag the title bar to position the panel anywhere on the screen. Your position and size are remembered on that device and restored the next time you open the window.
-- **Resize it.** Drag the grip in the lower-right corner to change the size (minimum 280 x 200 px).
-- **Maximise it.** The **□** in the title bar toggles the panel to (almost) full-window size; press it again to go back.
-- **Reset.** The **Reset** button in the footer restores the default position and size and clears the remembered geometry for this device.
-- **Open the raw file in its own tab.** The **↗** in the footer opens the current artifact in a fresh browser tab, so you can do something with it directly (print the PDF, save the image, open the page).
-- **Refresh.** The **Refresh** button reloads the current artifact. If the agent registered a build command for it, Refresh re-runs that build on the node with your authority and then shows the new result — the way to say "rebuild and show me the latest."
-- **The footer also reports state.** Beside the controls, a small line shows the artifact's type, its size in KB, and the time it was last updated.
+- **Move it.** Drag the title bar to position the panel anywhere on the screen (mouse or touch). Your position and size are remembered and restored the next time you open it.
+- **Resize it.** Drag the grip in the lower-right corner.
+- **Maximise it.** The **□** button in the title bar toggles the panel to (almost) full-window size; press it again to go back.
+- **Reset.** The **Reset** button in the footer restores the default position and size and clears the saved geometry.
 
-The window is scoped to the session you are chatting with, and it follows the node that session runs on, so it keeps working when you switch nodes in the mesh.
+When there is nothing to preview, the window shrinks to a small card instead of a blank pane, and the resize grip and controls are hidden until real content arrives.
 
----
+### The tabs: groups and slots
 
-## The tabs: groups and slots
+The window has two tab rows:
 
-A preview is a **group** of artifacts. The group name is the first tab row (for example `main`, `thesis`, `dashboard`), and each group tab shows how many artifacts it holds. Inside the open group, the second tab row lists the **slots** — the individual artifacts, each labelled by its title (or its slot number, if it has none). Click a group tab to switch topics; click a slot tab to switch artifacts.
+- **Group tabs** — one tab per group, typically one per topic or project (for example `main`, `thesis`, `dashboard`). The most recently updated group with content is selected automatically.
+- **File (slot) tabs** — one tab per published file inside the active group, labelled with the file's title. Click a tab to switch the viewer to that file without reloading anything else.
 
-- **Choose a slot.** Click any slot tab to render it. The title bar shows which artifact you are viewing.
-- **Mix kinds freely.** A single group can hold a PDF, its HTML version, its source as text, and a chart image, all as sibling tabs.
-- **Live updates.** The window listens for changes to the session's preview store. When the agent publishes or updates an artifact, the tabs and the viewer update on their own — you do not poll, and a change shows up as soon as it lands.
+The footer shows what is active: the file's type, its size, and the time it was last updated. For PDFs it also shows the current page count.
 
----
+### The footer controls
 
-## How each kind renders
-
-- **PDF.** Rendered in the window by a PDF engine that ships with SCORPIOX BOT (no internet access needed). Pages are fitted to the window width, sharp on high-DPI screens, with a `p N / total` counter in the footer. Use **↗** to open the raw PDF in your browser's own viewer.
-- **HTML.** Rendered in a **sandboxed** frame with scripts disabled — static HTML and CSS only. The content cannot read from, write to, or post to the chat page around it.
-- **Image.** Shown fitted inside the window at its natural proportions.
-- **Text.** Shown as monospaced, selectable text.
-- **Diffs and patches.** Recognised automatically and colour-coded: added lines green, removed lines red, hunk and file headers highlighted. Publish a working-tree diff as a `.patch` file and it renders this way in the window; for the live, always-current list of uncommitted changes, use the **Changes** view described below instead.
-
----
-
-## The full-page viewer: code workspace and Changes
-
-The preview float is for reading artifacts. For the session's code itself, the chat ··· More menu has **Files** ("Browse, edit & diff"): it opens the code workspace — a file tree, a live **Changes** list of uncommitted work, project search, and a full code editor with a per-file Code / Diff toggle. The workspace auto-refreshes its git status, so the Changes list tracks the agent's work as it happens, and **↗** opens the full workspace page in its own tab for maximum room. This is the surface to use when you want to inspect or edit what the agent changed, rather than read a finished document.
+- **↻ Refresh.** Re-runs the artifact's watch command (if the agent registered one) and reloads the viewer. For a PDF with a build watch — say, `tectonic` on a LaTeX source — this is how you rebuild the document from the chat page. The button dims while the rebuild is running.
+- **↗ (Open in new tab).** Opens the currently selected file's raw bytes in its own browser tab — full-page PDF, the HTML page on its own, or the image at full size. The new tab is independent; closing it does not affect the float.
 
 ---
 
 ## How an agent publishes an artifact
 
-You do not publish anything yourself — the agent does, and you just ask. The mechanics are defined by the agent's **`preferred-preview`** skill (a built-in skill in SCORPIOX CODE), and you do not need to know them to use the window. In one sentence: the agent maintains a small index inside the current session's preview store, points each entry at a real file (so a rebuild updates it), and the web layer picks up the change and shows it in your window.
+You do not publish anything yourself — you ask, and the agent does the rest. The mechanics are defined by the agent's **`preferred-preview`** skill (a built-in skill in SCORPIOX CODE); see the skills documentation for how built-in skills work. In one sentence: the agent writes a small index inside the current session's preview folder, pointing at the file it wants you to see, and SCORPIOX BOT reads that store and pushes changes to the float live.
 
 A few things that follow from that:
 
-- **Point, don't copy.** The agent points the preview at the real file. Rebuild that file and the preview follows. It only keeps a local copy for one-off content that has no real file.
-- **One build command per artifact (optional).** For a file the agent can rebuild (a LaTeX PDF, a generated chart), it can register a build command that your **Refresh** button re-runs with your authority on the node.
-- **Tell you it is ready.** A well-behaved agent tells you what is now in Preview (which group and title) and that you can open it from chat **··· More menu → Preview**.
+- **Offer, then remove.** Nothing is listed until the agent publishes the file. When you are done, the agent withdraws it and the tab disappears.
+- **Point, don't copy.** The preview serves the current bytes of the real file, so rebuilding it in place updates what you see — which is why a PDF updates live while the agent re-runs the build.
+- **Rebuilds run on the node, with authority you granted.** A watch command attached to an artifact only rebuilds that artifact (for example a LaTeX compiler); it runs on the node, never in your browser.
+- **Tell you what to look for.** A well-behaved agent says which group and title to look for, and that it is available from chat **··· More → Preview**.
+- **Diffs.** A published `.patch` / `.diff` file renders colour-coded in the float. For the live working-tree diff of a project, use **··· More → Files** and its **Changes** view instead — that is the code workspace, not the preview float.
 
 ---
 
-## Safety
+## Related pages
 
-- **HTML is sandboxed.** Scripts in a published HTML artifact are disabled, so content the agent shows you cannot act on your chat session.
-- **PDFs render offline.** The PDF engine and its fonts are bundled with SCORPIOX BOT, so no CDN or internet round-trip is needed to read a document.
-- **Auth is the session's.** The window reads through the same node credentials and session identity as the rest of the chat, so an artifact is visible to you because you are signed in to this session — not because it is public.
+- [SCORPIOX BOT](scorpiox-bot.md) — the chat surface, node selection and the rest of the dashboard.
+- [Drop](bot-drop.md) — the other in-chat tool for handing files between you and the agent.
 
----
-
-## Quick recipe: ask and read
-
-1. In your SCORPIOX BOT chat, open the ··· More menu and switch on **Preview**. The window appears (empty at first).
-2. Tell the agent what to show: "render the report to PDF and preview it," or "show me that chart."
-3. The agent publishes the artifact and tells you it is in Preview. The window fills in and shows it.
-4. Switch artifacts with the tabs; **Refresh** to rebuild; **↗** to open the raw file in its own tab; **Reset** to put the window back where it belongs.
-
----
-
-*Related: the SCORPIOX BOT chat page and its node selection, the sibling VNC float in the same chat More menu, and the companion private file shelf [Drop](bot-drop.md).*
+The sibling float pattern — a live VNC desktop offered from the same chat page — is documented on the SCORPIOX BOT overview (scorpiox-bot.md) and the bot-vnc page.

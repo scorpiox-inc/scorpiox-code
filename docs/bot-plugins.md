@@ -2,7 +2,7 @@
 
 SCORPIOX BOT ships a dynamic plugin system: small native tools that appear inside the bot dashboard, install from the open [BotMarket](https://botmarket.scorpiox.net) catalogue with one click, update when a newer version exists, and disappear when you remove them — all without restarting any server. This page explains what a plugin actually is, how installation works on your node, how to browse and install from the in-product Marketplace, and how to author your own plugin.
 
-Docs for SCORPIOX CODE @ `abaad58`.
+Docs for SCORPIOX CODE @ `656a040`.
 
 > **The whole idea in one line:** a plugin is a single native executable named `plugin_<name>` sitting in a directory on your node; the bot finds it, runs it on demand, and you manage the whole lifecycle from Settings -> Plugins.
 
@@ -149,5 +149,5 @@ That is the whole contract. If your tool implements exactly these three modes, i
 ## Where to go next
 
 - [SCORPIOX BOT](scorpiox-bot.md) — the bot surface itself: nodes, sessions, chat, and how the web tier proxies to your nodes.
-- [SCORPIOX SERVER](scorpiox-server.md) — the single binary that serves everything, including plugin executables.
+- [DOCKER](docker.md) — running your bot nodes as containers (BotCloud); the plugin directory that survives restarts lives there.
 - The public catalogue and agent docs at `https://botmarket.scorpiox.net` — live plugin list, trust notices, and per-target digests.

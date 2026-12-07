@@ -4,7 +4,7 @@ Have a GitHub Copilot subscription (Copilot Free, Pro, Pro+, Business, or Enterp
 
 This page walks through the **device-code login**, how the token is stored and kept fresh, how to switch between accounts and models, and how Copilot subscription access differs from the standard API-key provider.
 
-Docs for SCORPIOX CODE @ `abaad58`.
+Docs for SCORPIOX CODE @ `656a040`.
 
 ---
 
