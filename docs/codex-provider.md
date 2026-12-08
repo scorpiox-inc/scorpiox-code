@@ -57,7 +57,7 @@ Do exactly what it says:
 
 ```
 Authorized. Exchanging code for tokens...
-✓ Login successful
+Login successful
   Saved to /home/you/.codex/auth.json
 ```
 
