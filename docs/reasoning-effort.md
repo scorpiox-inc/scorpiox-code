@@ -1,133 +1,185 @@
 # Reasoning Effort Control
 
-Reasoning models think before they answer — and how much they think is a knob you control. This page covers everything about setting **reasoning effort** in SCORPIOX CODE: the in-session `/reasoning_effort` command, the per-provider configuration keys, where slash-command changes land in the configuration cascade, and how SCORPIOX CODE's approach compares to other harnesses.
+Reasoning effort is the dial that tells a reasoning model how hard to think before it answers: `low` for quick turns, `high` for hard problems, and everything in between. SCORPIOX CODE exposes it two ways at once — a live slash command you can flip mid-conversation, and a set of per-provider config keys that make the choice permanent — and it shows you exactly which one is active instead of hiding it.
 
-Docs for SCORPIOX CODE @ `656a040`.
+The reason there are two surfaces is that the three providers which read reasoning effort do not agree on their key names, their accepted values, or even what "off" means. The slash command is the universal control; the per-provider keys are how you pin it per provider in the configuration cascade.
 
-> **The whole idea in one line:** reasoning effort is one `KEY=VALUE` setting per provider, all of them start empty (nothing extra sent), and the `/reasoning_effort` command changes the OpenAI-style key live for your current session.
+Docs for SCORPIOX CODE @ `e30b171`.
 
----
-
-## What reasoning effort does
-
-Reasoning-effort models (OpenAI o-series and GPT-5 family, Codex subscription models, and reasoning models reachable through GitHub Copilot) spend extra internal computation before producing an answer. The effort level trades depth against speed and cost:
-
-| Level | Behavior |
-|-------|----------|
-| `low` | Minimal thinking — fastest responses, best for simple edits and lookups |
-| `medium` | Balanced default for mixed workloads |
-| `high` | Deep thinking — best for complex debugging, architecture, hard algorithms |
-| `max` | Maximum thinking budget (supported on OpenAI-style and Codex settings; see provider notes below) |
-| `off` | Do not send an effort setting at all, so the backend uses its own default |
-
-Higher effort generally means better results on hard problems, at the cost of more latency and more thinking tokens.
+> **The whole idea in one line:** `/reasoning_effort <low|medium|high|max|off>` changes reasoning effort for the running session on any provider that supports it, and the `*_REASONING_EFFORT` config keys make the same choice permanent — with each provider reading its own key first, then the generic fallbacks.
 
 ---
 
-## The `/reasoning_effort` command
+## The one command: `/reasoning_effort`
 
-Inside a session, set the effort live with:
+Type it with no argument and it tells you where you stand:
 
 ```
-/reasoning_effort high
+reasoning_effort: high
+Usage: /reasoning_effort <low|medium|high|max|off>
 ```
 
-- `/reasoning_effort low` / `medium` / `high` / `max` — sets the effort level and updates the live environment for the rest of the session.
-- `/reasoning_effort off` — clears the setting; no effort value is sent with requests, so the backend uses its own default.
-- `/reasoning_effort` on its own — prints the current level and the usage reminder.
+Set it with a value:
 
-The command writes the `OPENAI_REASONING_EFFORT` configuration key. On the Codex and Copilot providers, that key is still honored as a fallback (see below), so the command works across all three reasoning-capable providers.
+```
+/reasoning_effort low       → reasoning_effort: low
+/reasoning_effort max       → reasoning_effort: max
+/reasoning_effort off       → reasoning_effort: off (not sent)
+```
 
-Changes take effect on your **next request** — the setting applies as soon as the value is set, with no restart required.
+Three properties worth knowing:
+
+- **It is live mid-turn.** The command is deliberately allowed while the agent is busy generating — you can drop effort from `max` to `medium` while a long tool loop is running and the *next* request picks it up. No restart, no new session.
+- **`off` means "not sent", not "zero".** The command clears the setting; the field simply disappears from the request and the provider does whatever its default is. Nothing is sent to say "don't reason".
+- **Argument completion.** The input line offers `low`, `medium`, `high`, `max`, `off` as you type, filtered by prefix — you never have to remember the exact spelling.
+
+The command works in the interactive TUI and in machine mode (the same handler backs both entry points), so scripts driving the agent can retune effort the same way a human can.
+
+One value is written no matter which provider you are on: the command updates **`OPENAI_REASONING_EFFORT`** — the shared key that every reasoning-effort-reading provider falls back to. See [The fallback chain](#the-fallback-chain-and-the-gotcha-it-creates) for what that means when provider-specific keys are also set.
 
 ---
 
-## Per-provider configuration keys
+## What each value does per provider
 
-For permanent configuration, set the key that matches your provider in your `scorpiox-env.txt` file (see [Configuration and Profiles](scorpiox-env.md) for the full cascade).
+This is the part that actually matters, because the three providers disagree.
 
-| Provider | Key | Accepted values | Fallback order |
-|----------|-----|-----------------|----------------|
-| OpenAI-compatible (`PROVIDER=openai`) | `OPENAI_REASONING_EFFORT` | `low`, `medium`, `high`, `max` | — |
-| Codex / ChatGPT (`PROVIDER=codex`) | `CODEX_REASONING_EFFORT` | `low`, `medium`, `high`, `max`, `off` | `REASONING_EFFORT`, then `OPENAI_REASONING_EFFORT` |
-| GitHub Copilot (`PROVIDER=copilot`) | `COPILOT_REASONING_EFFORT` | `low`, `medium`, `high` | `REASONING_EFFORT`, then `OPENAI_REASONING_EFFORT` |
-| Any provider (generic) | `REASONING_EFFORT` | `low`, `medium`, `high`, `max` | Read only when the provider-specific key is empty |
+| Provider | Key it reads first | Accepted values | What `off` does | Wire field |
+|----------|--------------------|-----------------|-----------------|------------|
+| **openai** | `OPENAI_REASONING_EFFORT` | `low`, `medium`, `high`, `max` | Field omitted entirely | `reasoning_effort` in the request body |
+| **codex** | `CODEX_REASONING_EFFORT` → `REASONING_EFFORT` → `OPENAI_REASONING_EFFORT` | `low`, `medium`, `high`, `max`, `off` | Sent as `none` (the Responses API way of saying "no reasoning") | `reasoning: { effort: ... }` |
+| **copilot** | `COPILOT_REASONING_EFFORT` → `REASONING_EFFORT` → `OPENAI_REASONING_EFFORT` | `low`, `medium`, `high` | Field omitted — you get the provider's default thinking | `reasoning_effort` in the request body |
 
-Example:
+The details behind that table:
 
-```
-# scorpiox-env.txt
-PROVIDER=codex
-CODEX_REASONING_EFFORT=high
-```
+**openai** (`PROVIDER=openai` — any OpenAI-compatible endpoint, cloud or self-hosted). The provider reads `OPENAI_REASONING_EFFORT` and passes it straight through as the `reasoning_effort` field in the Chat Completions body. Whether it has any effect is up to the server on the other end: engines that understand the field act on it, engines that ignore it silently drop it. Only the four levels are offered; there is no `off` value here because an empty key already means "do not send the field", which is the same thing. This is the provider where the slash command and the config key are exactly the same wire effect — the command's write to `OPENAI_REASONING_EFFORT` *is* the provider's first-choice key, so the two never disagree.
 
-### How each provider reads the value
+**codex** (`PROVIDER=codex` — ChatGPT/Codex subscription). The Codex provider maps your value onto the Responses API's reasoning field, and it is the one provider where `off` is a *sent* value: `off` (or `none`, or `0`) becomes `reasoning: { effort: "none" }` on the wire. `low`, `medium`, `high`, and `max` pass through directly, and any other value is passed through verbatim rather than rejected. If no reasoning key is set at all, the provider falls back to its thinking toggle: with `THINKING=1` (the shipped default) the request carries `high`. So on Codex, out of the box, you are already running at `high` — set a key only to change it.
 
-**OpenAI provider** reads `OPENAI_REASONING_EFFORT` and sends it as the `reasoning_effort` field on every Chat Completions request. When the key is empty, the field is not sent at all. This is the key the `/reasoning_effort` command updates, so it also serves as the cross-provider fallback for Codex and Copilot.
+**copilot** (`PROVIDER=copilot` — GitHub Copilot subscription). The Copilot endpoint accepts `low`, `medium`, `high`, and here `off` (or `none`, or `0`) means **omit the field** — the provider's default thinking behavior applies, which is not the same as Codex's explicit `none`. One model-specific wrinkle: if the selected model is a Gemini model, `max` is mapped down to `high` before sending, because the Copilot surface for Gemini models does not accept `max`. On Claude-family Copilot models `max` passes through as-is.
 
-**Codex provider** checks, in order: `CODEX_REASONING_EFFORT`, then `REASONING_EFFORT`, then `OPENAI_REASONING_EFFORT`. The result is sent as the `reasoning` setting on Codex Responses API requests. `off` (also accepted: `none` or `0`) means no reasoning is requested; if nothing is set anywhere and `THINKING=1` is enabled, effort defaults to `high`.
+### How fresh is the value?
 
-**Copilot provider** checks, in order: `COPILOT_REASONING_EFFORT`, then `REASONING_EFFORT`, then `OPENAI_REASONING_EFFORT`. The result is sent as `reasoning_effort` on the request. `off` (also `none` or `0`) means the field is omitted, leaving the backend's default thinking. As a convenience, `max` on a Gemini model through Copilot is mapped to `high`.
-
-### Values that differ between providers
-
-- **`max`** is meaningful for OpenAI-style and Codex settings. The Copilot key officially accepts `low`, `medium`, `high` only — `max` there gets mapped down to `high` on Gemini models.
-- **`off`** on OpenAI-style and Copilot keys means "clear the key so nothing extra is sent." On the Codex key it explicitly requests no reasoning (`off`, `none`, and `0` are equivalent).
-- The **generic `REASONING_EFFORT`** key is a convenience: set it once and both Codex and Copilot pick it up when their own key is empty. The OpenAI provider reads only `OPENAI_REASONING_EFFORT`, so set that key (or use the slash command) when you are on the OpenAI provider.
+Fresh every request, on every provider. The Codex and Copilot request builders re-read the configuration for each outgoing request, and the openai provider passes the setting to its request translator on every call. Change the value mid-session — by slash command, by config editor — and the very next request carries the new effort. There is no apply step and no restart.
 
 ---
 
-## Persistence: what happens after `/reasoning_effort`
+## The fallback chain, and the gotcha it creates
 
-The slash command updates the setting **live for the current session** — the in-memory value and the environment for the running process change immediately, and every subsequent request uses the new level.
-
-That change is intentionally session-scoped. If you want the level to survive restarts, make it permanent in your configuration cascade, writing the key to the layer you want:
-
-| Layer | File | Use for |
-|-------|------|---------|
-| Global | `scorpiox-env.txt` next to the SCORPIOX CODE executable | Machine-wide default for everyone |
-| User | `~/.claude/scorpiox-env.txt` | Your personal default everywhere |
-| Project | `.claude/scorpiox-env.txt` or `.scorpiox/scorpiox-env.txt` | Per-repository default, committable to version control |
-
-For example, to always run at `high` on your user level:
+Codex and Copilot do not read only their own key. Each walks a three-step chain, first-set-wins:
 
 ```
-# ~/.claude/scorpiox-env.txt
-OPENAI_REASONING_EFFORT=high
+CODEX_REASONING_EFFORT    →  REASONING_EFFORT  →  OPENAI_REASONING_EFFORT
+COPILOT_REASONING_EFFORT  →  REASONING_EFFORT  →  OPENAI_REASONING_EFFORT
 ```
 
-Operating system environment variables also work for one-off runs: set `OPENAI_REASONING_EFFORT=medium` in the shell before starting SCORPIOX CODE and no file changes.
+This design gives you one generic key (`REASONING_EFFORT`) that sets effort for both subscription providers at once, and one shared key (`OPENAI_REASONING_EFFORT`) that covers all three. But it creates the single most important gotcha on this page:
 
-The full ordering of layers — which file wins when several set the same key — is described in [Configuration and Profiles](scorpiox-env.md).
+> **`/reasoning_effort` writes the shared key — which is the *last* fallback.** If you have `CODEX_REASONING_EFFORT=high` in any config file and then run `/reasoning_effort low`, Codex keeps sending `high`, because its own key is checked first and it is still set. The slash command only rules when nothing above the shared key is set.
+
+The rule of thumb:
+
+- **Session tuning** (trying values while you work): `/reasoning_effort` — as long as no provider-specific key is set anywhere in your cascade.
+- **A pinned per-provider value**: set `CODEX_REASONING_EFFORT` / `COPILOT_REASONING_EFFORT` in the tier that matches how widely you want it, and accept that the slash command will not override it. To retune that provider in-session, clear the provider-specific key first.
+- **One knob for all providers**: leave the provider keys unset and use the shared key (or the slash command) — all three providers follow it.
+
+`REASONING_EFFORT`, the generic middle key, is deliberately file-and-environment only: it has no entry in the interactive config editor, so it never gets written by the editor by accident. Put it in a `scorpiox-env.txt` or a profile when you want it.
 
 ---
 
-## How other harnesses handle reasoning effort
+## Persistence: session-live vs permanent
 
-| Harness | Approach |
-|---------|----------|
-| **SCORPIOX CODE** | Explicit, per-provider keys in plain text config, plus a live in-session `/reasoning_effort` command with an `off` value that suppresses the setting entirely. You always know what is on the wire. |
-| **Official coding CLIs** (for example the Claude Code CLI) | Expose thinking through a separate toggle (`/think`, `THINKING`, or extended-thinking keywords) rather than a numeric effort level. Effort stays implicit in how much the model thinks. |
-| **Editor-integrated agents** (Copilot in VS Code, Cursor, and similar) | Hide effort completely — the product decides when and how deeply to reason, and there is no user-facing setting at all. |
-| **Raw API clients** | Full control, but you must know each endpoint's parameter name (`reasoning_effort`, `reasoning.effort`, thinking budgets) and manage it in every request yourself. |
+What `/reasoning_effort` actually does is two writes, both in the running process:
 
-SCORPIOX CODE's position: explicit like a raw API client, but with one consistent config style and a live command so you can adjust depth mid-conversation without leaving chat.
+1. It sets the shared key in the in-memory configuration.
+2. It sets the matching OS environment variable (`OPENAI_REASONING_EFFORT=low`) in the process.
+
+The second write is why the command is authoritative for the rest of the session: **an OS environment variable outranks every file in the cascade**. If your user-level `scorpiox-env.txt` says `OPENAI_REASONING_EFFORT=high` and you run `/reasoning_effort low`, the session-level `low` wins for as long as this process lives. And that is also the trap: the change lives and dies with the process. Restart the session and the file value comes back.
+
+Making it permanent, in the tier that matches how widely you want it:
+
+| You want it for… | Put the key in |
+|-------------------|----------------|
+| This project only | `.scorpiox/scorpiox-env.txt` (or `.claude/scorpiox-env.txt`) in the repo |
+| Every project on this machine, for you | `~/.claude/scorpiox-env.txt` |
+| Everyone using this install | `scorpiox-env.txt` next to the installed binaries |
+| A named profile you flip with `/profile` / `/use` | `scorpiox-env/<name>.txt` |
+
+The mechanical way, without opening an editor:
+
+```bash
+scorpiox-config --set OPENAI_REASONING_EFFORT high          # project tier (default)
+scorpiox-config --set OPENAI_REASONING_EFFORT high --level user
+scorpiox-config --set CODEX_REASONING_EFFORT max  --level user
+```
+
+The interactive editor (`/config` or `scorpiox-config`) offers the same keys as multiple-choice entries in the **Provider & Authentication** section — `OPENAI_REASONING_EFFORT` and `OPENAI_EXTRA_HEADERS` when `PROVIDER=openai` is active, `CODEX_REASONING_EFFORT` when codex is active, `COPILOT_REASONING_EFFORT` when copilot is active — so you pick from the legal values instead of typing them.
 
 ---
 
-## Quick reference
+## Where you can see the current value
 
+Three places, all live:
+
+- **The info panel** shows a `reasoning: <value>` line — but only when a value is set. If the line is missing, the shared key is empty and every provider is on its default path.
+- **The session's `infobox.json`** carries the same value in its `reasoning` field for tools that want to read it programmatically.
+- **The captured traffic.** Every request body in the session's traffic capture (`raw/` request logs) contains the exact reasoning field that went out — the ground truth for "what did the provider actually get".
+
+And to see what would resolve after a restart, ask the config tool:
+
+```bash
+scorpiox-config --get OPENAI_REASONING_EFFORT     # effective value of the shared key
+scorpiox-config --get CODEX_REASONING_EFFORT      # per-provider key
+scorpiox-config --verbose                         # every key + which tier it came from
 ```
-# In-session
-/reasoning_effort high        # set effort for this session
-/reasoning_effort             # show current level
-/reasoning_effort off         # send nothing, use backend default
 
-# Permanent (scorpiox-env.txt)
-OPENAI_REASONING_EFFORT=high    # openai provider (also fallback for codex/copilot)
-CODEX_REASONING_EFFORT=high     # codex provider: low|medium|high|max|off
-COPILOT_REASONING_EFFORT=high   # copilot provider: low|medium|high
-REASONING_EFFORT=high           # generic: applies to codex/copilot when their key is empty
-```
+`--verbose` is the arbiter for the fallback-chain gotcha: it shows whether a provider-specific key is set anywhere in your cascade, which is exactly what determines whether your slash-command value or your file value wins.
 
-Related pages: [Configuration and Profiles](scorpiox-env.md), [Using the OpenAI Provider](openai-provider.md), [Using OpenAI Codex & ChatGPT Subscription in SCORPIOX CODE](codex-provider.md), [Using GitHub Copilot CLI Subscription in SCORPIOX CODE](copilot-provider.md).
+---
+
+## How the rest of the lineup handles it
+
+Reasoning effort is one of two control models in SCORPIOX CODE, and knowing which model a provider uses tells you which knob to reach for:
+
+| Provider | Control model | What you get |
+|----------|---------------|--------------|
+| **openai / codex / copilot** | Reasoning effort (this page) | Discrete levels, one key per provider, visible in the UI |
+| **claude_code / anthropic / scorpiox (router)** | Thinking budget | `THINKING=1/0` on/off plus `THINKING_BUDGET` tokens — a budget, not a level |
+| **grok** | Fixed mapping | `THINKING=1` sends `high`, `THINKING=0` sends `low` — no key, no choice (the endpoint rejects `none`) |
+| **opencode** | Fixed | `high` whenever thinking is enabled — fully hidden |
+
+The thinking-budget providers are worth a word: there is no reasoning effort key on Anthropic-style providers because their API model is different — you enable thinking and cap it with a token budget rather than picking a level. `THINKING_BUDGET=10000` (the shipped default) is that cap. If you switch a profile from `codex` to `claude_code`, your `CODEX_REASONING_EFFORT` goes dormant and `THINKING`/`THINKING_BUDGET` take over — the two models of control do not translate into each other.
+
+Against the mainstream harnesses: the Codex CLI exposes the same dial as a config-file value (`model_reasoning_effort`) that you edit and reload; Claude Code steers thinking with reserved prompt keywords and a `MAX_THINKING_TOKENS` environment variable rather than a discrete level; the Gemini CLI keeps generation parameters in its settings file. SCORPIOX CODE's approach differs on two axes — the dial is a first-class slash command you can flip mid-conversation, and the same mental model covers three different providers whose underlying fields disagree — which is why the per-provider mapping table above exists at all.
+
+---
+
+## Configuration reference
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `OPENAI_REASONING_EFFORT` | choice | *(empty)* | Shared reasoning effort key. `low`, `medium`, `high`, `max`. Read directly by the openai provider; read as the last fallback by codex and copilot. Empty = field not sent (provider default). This is the key `/reasoning_effort` writes. |
+| `CODEX_REASONING_EFFORT` | choice | *(empty)* | Codex provider effort. `low`, `medium`, `high`, `max`, `off`. `off`/`none`/`0` sends `none` on the wire. Overrides the generic and shared keys. Falls back to `THINKING=1` → `high` when all keys are empty. Visible in the config editor when `PROVIDER=codex`. |
+| `COPILOT_REASONING_EFFORT` | choice | *(empty)* | Copilot provider effort. `low`, `medium`, `high`. `off`/`none`/`0` omits the field. `max` maps to `high` on Gemini-family Copilot models. Overrides the generic and shared keys. Visible in the config editor when `PROVIDER=copilot`. |
+| `REASONING_EFFORT` | text | *(empty)* | Generic effort key for codex + copilot (middle of both fallback chains). File/environment only — not offered by the interactive config editor. |
+| `THINKING` | bool | `1` | Thinking toggle for the budget-based providers, and the codex fallback: with all reasoning keys empty, `THINKING=1` makes codex send `high`. |
+
+All five keys resolve through the standard cascade — global, user, project, profile, OS environment, highest tier wins — and the provider-specific keys always outrank the generic and shared keys within their provider's chain.
+
+---
+
+## Gotchas
+
+- **`off` means three different things.** openai: omit the field. codex: send explicit `none`. copilot: omit the field and accept provider-default thinking. None of them means "the model spent zero effort" — they mean "SCORPIOX CODE stopped specifying".
+- **The slash command writes the shared key, so provider-specific keys silence it.** `CODEX_REASONING_EFFORT` set anywhere in your cascade beats `/reasoning_effort` for the Codex provider. Check `scorpiox-config --verbose` when a slash-command change seems ignored.
+- **Live changes do not survive a restart.** The slash command writes an OS environment variable for the process; the next session re-reads the files. Persist with `scorpiox-config --set` (or the editor) when you want it to stick.
+- **Empty beats unset in surprising ways.** The chain checks are "is it non-empty", not "is it present". A key set to empty string is treated as unset and the chain moves on — which is exactly what `/reasoning_effort off` relies on.
+
+---
+
+## Related
+
+- [Configuration and Profiles](scorpiox-env.md) — the cascade every key above is read through, and `/profile` vs `/use`.
+- [Using the OpenAI Provider](openai-provider.md) — the provider that reads the shared key directly, plus `OPENAI_CHAT_TEMPLATE_KWARGS` for engine-side thinking toggles.
+- [Using OpenAI Codex & ChatGPT Subscription](codex-provider.md) — the Responses API reasoning field and the subscription billing model.
+- [Using GitHub Copilot CLI Subscription](copilot-provider.md) — the Copilot surface, its model catalog, and the Gemini `max` mapping.
+- [Session Identity Headers](identity-headers.md) — the other per-request field you can set live and see on the wire.

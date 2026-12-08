@@ -1,107 +1,170 @@
 # Sending Messages to a Running Agent
 
-Sometimes you want to talk to an agent that is already working: correct its course mid-generation, line up a follow-up so it runs the moment the current turn ends, or simply stop a runaway response. SCORPIOX CODE gives you four ways to do exactly that — typing in the TUI, a tilde-prefixed queue, a drop-in session inbox folder that any script or remote system can write to, and a small set of embedding API calls for host applications. All of them funnel into one submission path, so the behavior is identical no matter which door the message enters.
+An agent that is in the middle of a turn is not frozen. You can still reach it — stop it, steer it, or leave a note for it to read when it is done. SCORPIOX CODE gives you one shared submission path for all of it, and it works the same whether you are typing at the keyboard, dropping a file on disk, calling an HTTP endpoint, or embedding the agent in your own application.
 
-Docs for SCORPIOX CODE @ `656a040`.
+This page covers the three submit modes, exactly how each behaves in the terminal, the drop-in session inbox, remote control through SCORPIOX BOT, the public embedding API, and how the whole model compares to other harnesses.
 
-> **The whole idea in one line:** every message goes through one submit path with three delivery modes — `auto`, `interrupt`, and `queue` — and you can reach that path from the keyboard, a JSON file dropped on disk, an HTTP POST, or an API call.
+Docs for SCORPIOX CODE @ `e30b171`.
+
+> **The whole idea in one line:** every message to a running agent is classified as `auto`, `interrupt`, or `queue` — a *timing* decision, not a transport one — and that same classification runs whether the message came from your keyboard, a file, an HTTP route, or a function call in your own program.
 
 ---
 
 ## The three submit modes
 
-| Mode | What happens | Use it when |
-|------|--------------|-------------|
-| `auto` | The agent decides from its current state: if it is idle your message starts a new turn; if it is busy, the message is delivered as an interrupt. | The default. You just want the message to arrive, however the agent happens to be. |
-| `interrupt` | The message cuts into the current generation: it is delivered between tool calls, and the agent picks it up on the fly. Multiple interrupts accumulate and are delivered together. | You need to change direction *now* — "stop, use the staging config instead". |
-| `queue` | The message waits. It is held, and sent automatically the moment the agent finishes its current turn. Queued messages are combined into a single delivery. | You have a follow-up you do not want to interrupt for — "after that, also run the tests". |
+Every message you send to a running agent is classified as one of three modes. The mode is not a transport choice — it is a *timing* choice: when should the agent read this.
 
-Two special prefixes work in every mode, from every channel: a message starting with `/` is treated as a slash command, and one starting with `!` runs as a shell command when the agent is idle.
+| Mode | When the agent is idle | When the agent is busy | Use it for |
+|------|------------------------|------------------------|------------|
+| **`auto`** | Starts a new turn. | Behaves like **`interrupt`**. | The default. "Just send it; do the sensible thing." |
+| **`interrupt`** | Starts a new turn. | Injected into the current run — the agent reads it at the next tool-call boundary, mid-turn. | Steering: "keep going, but now do X instead." |
+| **`queue`** | Starts a new turn. | Stashed and held. Delivered as a fresh run once the current turn finishes. | "Don't bother it now — run this next." |
+
+Two facts fall out of the table immediately:
+
+- **`auto` is the workhorse.** It resolves to "new turn" when nothing is running and to "interrupt" when something is. That is exactly what pressing **Enter** does in the terminal — there is no separate auto/interrupt/queue key in the TUI, just Enter and a `~` prefix (below).
+- **`interrupt` and `queue` only differ while the agent is busy.** When the agent is idle, all three modes do the same thing: they start a new turn.
+
+Both busy modes also *accumulate*. If you interrupt twice before the agent reaches a tool-call boundary, both notes are joined into one injected message and delivered together at the next boundary. Queue messages combine the same way — every queued note is joined and sent as one follow-up run when the turn ends.
 
 ---
 
-## In the terminal (TUI)
+## In the TUI
 
-At the keyboard, the mode is decided by two things: whether the agent is busy, and whether you typed a tilde.
+The terminal gives you the three modes with two keys and one prefix.
 
-- **Press Enter while idle** — starts a new turn, as always.
-- **Press Enter while busy** — your message is delivered as an interrupt: it appears in the transcript as `[Interrupt] ...` and the agent folds it into its current work between tool calls.
-- **Prefix with `~` while busy** — `~run the tests after this` queues the text instead. The transcript shows `[Queued 1] ...` to confirm, and the agent sends the queued message(s) automatically when the turn completes, marked `[Sending queued message(s)]`. You can queue several; they are joined into one delivery.
-- **Press Escape while busy** — cancels the current generation outright, with `[Cancelled by user - ESC]` in the transcript. The agent stops after the current tool call finishes. Unlike an interrupt message, nothing is added to the conversation.
+### Enter
 
-Because `auto` resolves to "interrupt when busy, new turn when idle", plain Enter already covers the common case; reach for `~` only when you specifically want the message to wait.
+Pressing **Enter** submits with `auto`. So:
+
+- Agent **idle** → your text starts a new turn immediately.
+- Agent **busy** → your text becomes an **interrupt**. The transcript echoes it as `[Interrupt] …`, and the agent picks it up at the next tool-call boundary, mid-turn.
+
+There is no "are you sure the agent is busy?" prompt. Enter-while-busy is a feature, not a mistake — it is the fastest way to redirect a running turn.
+
+### The `~` prefix: queue it
+
+If you type a message while the agent is busy and you want it to wait its turn rather than cut in, prefix it with a tilde:
+
+```
+~ once this test passes, update the changelog
+```
+
+The leading `~` (and any spaces right after it) are stripped, and the remainder is submitted as **`queue`**. The agent keeps running its current turn, and when that turn ends, SCORPIOX CODE sends the queued text as a fresh run. You will see a `[Queued N] …` line confirming it is waiting, and a `[Sending queued message(s)]` line when it is finally dispatched.
+
+Queue multiple notes by sending several `~`-prefixed messages in a row — they are all held and delivered together when the turn completes. Queued messages also survive a cancel: if you press **ESC** to stop the current turn, anything already queued is still delivered afterward as its own run.
+
+### ESC: pure cancel
+
+The **ESC** key is not a submit mode. Pressing **ESC** while the agent is running cancels the agentic loop entirely — the turn stops, and if a shell command is executing it is killed on the spot. Nothing is sent in the turn's place. Use it to *stop*, not to *say*.
+
+The table below is the whole keyboard model:
+
+| You want… | In the TUI |
+|-----------|------------|
+| Stop it dead, say nothing | **ESC** |
+| Keep it going, but redirect | Just type and press **Enter** (interrupt) |
+| Let it finish, then do this | Type `~ your note` and press **Enter** (queue) |
+
+### Slash and bang commands share the same rules
+
+The same submission path classifies slash commands and `!` shell lines too, and each has its own busy policy:
+
+- **`!command` while idle** runs as a shell line in the built-in terminal. While busy, it is treated like any other text — an interrupt or a queued note.
+- **UI-only commands** (`/help`, `/models`, `/usage`, `/callbacks`, `/exit` and friends) still execute while the agent is busy. They only touch the interface, so there is nothing to protect.
+- **State-changing commands** (`/clear`, `/compact`, `/model`, `/resume`, `/cd` and friends) are refused while busy with a clear `Agent is busy — /x not run` message, so they cannot mutate a session out from under a running turn.
+- **Custom commands and scripts** (`/my-command`, `/.sh` scripts) inject their text as an interrupt — they become part of the conversation, so a busy agent reads them at the next boundary.
 
 ---
 
 ## The drop-in session inbox
 
-Every session gets an inbox folder on disk:
+The TUI, the API, and any external program all share one other input channel: a folder on disk. Every session has an inbox directory, and the agent polls it as part of its normal loop.
 
 ```
-.scorpiox/sessions/<id>/inbox/
+.scorpiox/sessions/<session-id>/inbox/
+    <stem>.json          ← a message the agent has not read yet
+    <stem>.png           ← optional image sidecar (same stem)
+    done/
+        <stem>.json      ← messages the agent has already consumed
 ```
 
-Any process on the machine — a script, a cron job, another agent, your text editor — can deliver a message by writing a small JSON file. The agent polls the folder several times per second and submits whatever appears through the same path described above.
+A message is a small JSON file. The agent looks for the **`text`** field (or **`content`**, the accepted alias) and an optional **`mode`** field:
 
-### The handshake: write, then rename
-
-Write your message to a `.tmp` file first, then rename it into place. This is the atomic-publish handshake, and it guarantees the agent never sees a half-written file:
-
-```bash
-SESSION=.scorpiox/sessions/my-agent
-cat > "$SESSION/inbox/msg.json.tmp" <<'JSON'
-{ "text": "use the staging config, not production", "mode": "interrupt" }
-JSON
-mv "$SESSION/inbox/msg.json.tmp" "$SESSION/inbox/msg.json"
+```json
+{ "mode": "queue", "text": "Once the build is green, run the full test suite." }
 ```
 
-The JSON file has two fields:
+`mode` accepts `auto`, `interrupt`, or `queue`. If you omit it — or spell it wrong — it defaults to **`auto`**.
 
-- `text` — the message (the key `content` works as an alias).
-- `mode` — `auto`, `interrupt`, or `queue`. Omitted or unrecognized values behave as `auto`.
+### The handshake: write `.tmp`, then rename
 
-### Attaching an image
+The inbox is a coordination point between two processes, so the delivery is made atomic. You do **not** write `<stem>.json` directly. You write the fully-formed message to a temporary name and rename it into place:
 
-Drop an image next to the JSON file with the same name and a supported extension — `msg.png`, `msg.jpg`, `msg.jpeg`, `msg.gif`, or `msg.webp` (up to 8 MB) — and it is delivered along with the message. An image-only drop works too: `{"mode":"auto"}` with just a `msg.png` beside it.
+```
+<stem>.json.tmp   →   <stem>.json
+```
 
-### What happens after delivery
+The agent only ever sees complete files, never a half-written one. Use any stem you like — a timestamp, a sequence number, a UUID — as long as it is a safe filename: letters, digits, `_`, `-`, `.` only, no `..`, no path separators, up to 64 characters. The agent sorts pending stems and processes **one per poll pass**, in name order, so the stem doubles as a priority/sort key. The poll runs continuously — every frame of the session loop, whether the agent is idle or mid-turn — so delivery latency is effectively instant, and an interrupt dropped while the agent is busy is consumed before its next tool-call boundary.
 
-Consumed items are moved to `inbox/done/` — the JSON file and any image sidecar together. The `done/` folder is your delivery receipt: everything that ever reached the agent is still on disk, in order. If a dropped file is malformed or oversized, it is skipped with a warning and archived to `done/` rather than left to block the queue.
+Malformed files do not wedge the channel: a JSON file that is empty, unreadable, oversized, or not valid JSON is moved straight to `done/` and skipped, and the poller moves on to the next stem.
 
-### Turn the inbox off
+### Images
 
-The inbox is enabled by default. Set `SCORPIOX_INBOX=0` in any `scorpiox-env.txt` layer (see the [configuration page](scorpiox-env.md) for how the layers stack) if you want a session that only accepts keyboard input.
+A message can carry an image. Put an image file in the inbox with the **same stem** as its JSON and one of these extensions: `png`, `jpg`, `jpeg`, `gif`, `webp`. The agent reads it in alongside the text — a text-only drop with a sidecar works, and an image-only drop (no `text` field) works too. There is a hard cap — an image larger than 8 MB is ignored, and a JSON larger than 64 KB is skipped — so keep payloads in the message, not in the file.
+
+### Consumption
+
+Once the agent has read a message, it moves the file (and any image sidecar) into `inbox/done/`. The `done/` folder is your audit trail of what the agent has actually acted on. An empty `inbox/` is a no-op, so it is safe to point the poller at a session that is about to start.
+
+### The `SCORPIOX_INBOX` gate
+
+The whole inbox channel is behind a single config flag, **`SCORPIOX_INBOX`**, which is **on by default**. Set it to `0` to disable polling entirely. As with every other setting, the value follows the standard configuration cascade — built-in default, then global install, user, project, profile, then the real environment variable. See [Configuration and Profiles](scorpiox-env.md) for the cascade and where each file lives.
+
+Because the inbox is just files, it is the most portable input channel: a build script, a cron job, another machine, or another agent can reach a running session by dropping one file. And since the session folder is what hooks and child processes already see, a script spawned by the agent can address its own session's inbox through the exported session path rather than having to guess one.
+
+### Sessions in git worktrees have two inboxes
+
+If a session runs inside a git worktree, SCORPIOX CODE dual-writes its session state to two places: the live directory under the worktree, and a mirror under the main repository. **Both** inbox directories are created and **both** are drained, in that order, so it does not matter which of the two a writer picked — a drop into either one reaches the agent. This closes an easy-to-miss trap: a remote writer resolving a session by its ID alone used to land on the mirror, where the message sat unread while both sides believed the write had succeeded.
 
 ---
 
-## Remote control with SCORPIOX BOT
+## From SCORPIOX BOT
 
-The session inbox is also what SCORPIOX BOT writes to when you send a message over the network, which is why the remote API behaves exactly like the local one:
+[SCORPIOX BOT](scorpiox-bot.md) is the layer that drives a session without a keyboard. To send a message to a session that is already alive, you hit the same inbox over HTTP:
 
-```bash
-curl -X POST 'http://build-box:8150/inbox?id=my-agent' \
-  -H 'X-Bot-Password: <password>' \
-  -H 'Content-Type: application/json' \
-  -d '{"text":"run the test suite and fix any failures","mode":"auto"}'
+```
+POST /inbox?id=<session-id>&mode=auto
+Content-Type: text/plain
+
+Fix the null check in auth.c and run the tests
 ```
 
-`mode` takes the same three values: `queue` waits for the current turn to finish (the same thing `~` does in the TUI), `interrupt` delivers mid-generation, and `auto` lets the agent's state decide. Sending `{"text":"","mode":"interrupt"}` is the clean way to cancel a runaway generation remotely — the same path as pressing Escape, with no junk message in the transcript. The response confirms whether the agent actually picked the message up, because writing the file is not the same as delivery.
+The `mode` query parameter is the same `auto` / `interrupt` / `queue` set as everywhere else. The **body is plain text** — the SCORPIOX BOT layer writes it into the session inbox for you, so the atomic-rename handshake is handled for you rather than something you have to do by hand. A tilde prefix on the body is read as **queue**, which is the same `~` shorthand the TUI uses.
 
-For the full remote-control surface — dashboards, watching output, fleet management — see the [SCORPIOX BOT page](scorpiox-bot.md).
+The route waits briefly for the agent to actually consume the message, so the response tells you whether delivery happened rather than assuming it:
+
+```json
+{ "ok": true, "inbox": true, "stem": "1759000420_000000123", "mode": "auto", "session": "fix-auth-flow", "consumed": true }
+```
+
+A `"consumed": false` result means "written, not yet picked up" — not "failed". The write already succeeded either way.
+
+For the *stop* case there is the escape/interrupt path: a signal that cancels the active turn, the remote equivalent of pressing **ESC**. And when you are driving the *terminal* rather than the agent — typing into a shell, sending raw keystrokes — that is the separate low-level input route. The rule of thumb: **inbox for the agent, terminal input for the shell.** If you are driving the model, send a message; if you are at the prompt, type.
+
+For the exact request/response shapes, streaming endpoints, and the rest of the remote surface, see [Remote Agent Control & Fleet Management with SCORPIOX BOT](scorpiox-bot.md).
 
 ---
 
-## Embedding in your own application
+## The embedding API
 
-If you embed SCORPIOX CODE in a host application, three public library exports cover the same ground, with no files or HTTP involved:
+When you embed the agent in your own application through the public DLL, the same three modes are three exported functions. These are the public entry points — you call them from your host (C# P/Invoke, Swift, Java via JNI, or any FFI host) and the agent handles the rest.
 
-| Export | Behavior |
-|--------|----------|
-| `sx_interrupt()` | Cancels the current generation immediately — the equivalent of Escape. The agent stops after the current tool call finishes; a "done" event is emitted when cancellation completes. No-op if the agent is not busy. |
-| `sx_interrupt_message(message)` | Injects a message into the running generation (between tool calls). Call while the agent is busy; repeated calls accumulate. |
-| `sx_enqueue(message)` | Queues a message for after the current turn — equivalent to `~message` in the TUI. Multiple messages are bundled into one delivery. If the agent is idle it sends immediately, like a fresh turn. |
-
-From .NET, for example:
+| Export | What it does |
+|--------|--------------|
+| `sx_interrupt()` | Cancels the agent immediately — the programmatic equivalent of pressing **ESC** in the TUI. Returns `0` on success; a no-op (still `0`) if the agent is not busy. |
+| `sx_interrupt_message(message)` | Injects a message into the running turn. The agent reads it at the next tool-call boundary — a steer, not a stop. Returns `-1` if the agent is not initialized or not busy. |
+| `sx_enqueue(message)` | Queues a message for after the current turn — the same end-of-turn delivery the TUI's `~` prefix uses. If the agent is already idle, it is sent immediately as a new turn. Returns `0` on success. |
 
 ```csharp
 [DllImport("sx.dll")] static extern int sx_interrupt();
@@ -109,24 +172,73 @@ From .NET, for example:
 [DllImport("sx.dll")] static extern int sx_enqueue(string message);
 ```
 
-All three return `0` on success and `-1` if the agent is not initialized (or not busy, for `sx_interrupt_message`) — check the state before injecting.
+`sx_interrupt()` and `sx_interrupt_message()` are the two halves of steering: the first says *stop*, the second says *stop and say this first*. `sx_enqueue()` is the "do this next" path.
+
+A few things worth knowing when you host the agent yourself:
+
+- **`sx_send()` is the plain channel, and it is single-slot.** While the agent is busy, a new `sx_send()` is rejected rather than buffered — that is what `sx_enqueue()` is for. `sx_is_busy()` tells you which call to make, and `sx_send_image()` follows the same rule with an image attached.
+- **Interrupts accumulate under your control.** Repeated `sx_interrupt_message()` calls are joined into one injected note; when the buffer is full the call fails loudly instead of silently dropping your text.
+- **The wrapper libraries mirror the exports.** The generated C# wrapper exposes `Interrupt()`, `InterruptMessage()`, and `Enqueue()`; the Swift bindings expose `interrupt()`, `interruptMessage()`, and `enqueue()`; the JNI bridge maps `sxInterrupt`, `sxInterruptMessage`, and `sxEnqueue`. Each `sx_interrupt()` produces an `info` event followed by the usual `done` event once the cancelled run unwinds, so a host loop keyed on `done` behaves the same whether a turn finished or was cancelled.
+
+The browser/WASM build carries `sx_interrupt()` only — cancel is available, but steering and queueing are native-build features.
 
 ---
 
 ## How this compares to other harnesses
 
-Other agent harnesses have converged on the same two verbs — steer a running generation, or queue for later — but with different plumbing. OpenCode v2, for example, delivers a steer/queue pair through a durable, database-backed message queue with dedicated leader-side queue management, plus an interrupt key in its TUI. That durability survives crashes and restarts, at the cost of a database layer.
+The question every agent harness has to answer is: *what happens to a message the user sends while the agent is already working?* The honest answers differ in one dimension — **where the waiting message lives.**
 
-SCORPIOX CODE takes the filesystem instead. The submit path is in-memory, and the durable channel is a plain folder: a JSON file renamed atomically into `inbox/`, consumed files archived to `inbox/done/`. The practical consequences:
+### OpenCode v2
 
-- **No broker, no database.** Delivery is a file rename, so any tool that can write a file — `mv`, a shell script, an HTTP gateway, a phone app via SCORPIOX BOT — is already a client.
-- **An audit trail for free.** Everything delivered lives on under `inbox/done/`, which doubles as a delivery receipt.
-- **A known latency floor.** The inbox is polled a few times per second, so remote drops land in well under a second — invisible for human- and bot-speed input, but not an instant-delivery guarantee.
-- **Every channel is one channel.** Keyboard `~`, `POST /inbox`, and `sx_enqueue` all resolve to the same three modes, so automations behave exactly like typing.
+OpenCode's v2 model is the most developed of the public alternatives. It separates **steer** (a note the agent should fold into the current run) from **queue** (a note to run after the current run), and it does not keep that state in volatile memory. Queued and steered messages are written into a **durable, database-backed queue**, and delivery is coordinated by a **leader / queue-management layer** (`leader-q`) that owns which message goes out and when. That coordination survives process restarts and lets a client inspect or mutate the pending queue. For the "stop it" case, OpenCode exposes a dedicated **interrupt key** that halts the active turn.
+
+The consequence of putting the queue in a database: the pending state is inspectable and durable, and two writers cannot race each other into double-delivery — at the cost of a persistent store and a coordinator to run it.
+
+### SCORPIOX CODE
+
+SCORPIOX CODE takes the opposite trade. The interrupt and queue state is **in-memory**: two small, process-local buffers — one for the next tool-call boundary, one for end-of-turn — drained by the agent's own loop. There is no separate coordinator process and no database. What you get in exchange:
+
+- **No moving parts.** Delivery is the agent polling its own buffers and its own inbox directory. Nothing to deploy, nothing to keep in sync, nothing to restart.
+- **A durable channel without a database.** The part that must survive across processes — "a message from another program or machine" — is the **filesystem inbox**, not a queue table. The inbox is the durable surface; the in-memory buffers are just the fast path between polls.
+- **One submit path everywhere.** TUI Enter, the `~` prefix, a dropped file, the SCORPIOX BOT HTTP route, and the DLL exports all funnel into the same classification. There is no per-surface queue to reason about.
+
+The consequence of the trade: SCORPIOX CODE's *live* interrupt/queue state is volatile — it lives as long as the process. If the process dies, in-flight notes in the buffers are lost, but anything already written to `inbox/` is not, because the filesystem is the source of truth for cross-process delivery. OpenCode's database-backed queue makes the live state durable at the cost of a persistent store and a leader to manage it.
+
+| Dimension | OpenCode v2 | SCORPIOX CODE |
+|-----------|-------------|---------------|
+| Where waiting messages live | Durable database-backed queue | In-memory buffers + filesystem inbox |
+| Coordination | Leader / queue-management layer (`leader-q`) | The agent's own loop polls buffers + inbox |
+| Cross-process delivery | Via the durable queue | Via the `inbox/` drop-in folder |
+| Inspecting the pending set | Read the queue / a management view | List `inbox/` — the files *are* the queue |
+| "Stop it" | Dedicated interrupt key | **ESC** in the TUI, `sx_interrupt()` in the API |
+| Durability of live notes | Survives restart (database) | Lost if the process dies; inbox files survive |
+| Per-surface queues | Central queue | None — one shared submit path |
 
 ---
 
-## See also
+## Choosing a mode
 
-- [SCORPIOX BOT: remote agent control](scorpiox-bot.md) — `POST /inbox`, dashboards, and fleet management.
-- [Configuration and profiles](scorpiox-env.md) — where `SCORPIOX_INBOX` and every other setting live.
+- **Default to `auto`** (or just press **Enter**). It does the right thing in both states and there is almost never a reason to think harder.
+- **Interrupt** when the agent is going down the wrong road and you want to redirect *now* — mid-turn, at the next tool call. In the TUI that is just Enter; in the API that is `mode=interrupt` or `sx_interrupt_message`.
+- **Queue** when the current work is on track and you have a follow-up. In the TUI that is `~ note`; in the API that is `mode=queue` or `sx_enqueue`.
+- **Cancel** (**ESC**, or `sx_interrupt()`) when you do not want the current turn to finish at all — it stops the turn, kills a running shell command, and sends nothing in its place.
+
+---
+
+## Gotchas
+
+- **A leading `~` queues only while the agent is busy.** When the agent is idle, the same line starts a new turn like any other message — the `~` is stripped but does not change behaviour, because all three modes are "new turn" when nothing is running.
+- **`interrupt` and `queue` are timing, not delivery guarantees.** A queued note is delivered when the *current turn* ends; if you cancel that turn with **ESC**, the queue is still flushed as its own run afterward.
+- **The inbox is polled one file per pass.** Pending files are sorted by stem and drained one at a time, so a name that sorts early wins the next pass. Stamp stems with a sortable prefix (a timestamp or zero-padded counter) if order matters.
+- **Write `.tmp`, then rename — always.** A file written directly to `<stem>.json` can be read half-complete; the atomic rename is what makes the channel safe for two processes. The SCORPIOX BOT HTTP route does this for you.
+- **Oversized or malformed drops are consumed, not retried.** A JSON over 64 KB, or anything that is not valid JSON, is moved to `done/` and skipped — it will not sit there and be picked up on a later pass. Check `inbox/done/` when a message seems to have vanished.
+- **The live buffers are fixed-size.** The in-memory interrupt and queue buffers have real bounds; when full, the message is dropped with a warning rather than silently corrupted. Large or numerous notes belong in the inbox, not the live buffers.
+- **Disabling `SCORPIOX_INBOX` disables only polling.** The flag turns off the folder channel; Enter, `~`, the DLL exports, and the SCORPIOX BOT route are unaffected.
+
+---
+
+## Related
+
+- [Remote Agent Control & Fleet Management with SCORPIOX BOT](scorpiox-bot.md)
+- [Configuration and Profiles](scorpiox-env.md)
+- [Managing Agent Sessions with scorpiox-tmux](scorpiox-tmux.md)

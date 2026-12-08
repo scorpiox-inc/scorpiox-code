@@ -1,112 +1,216 @@
 # Run SCORPIOX BOT in Docker
 
-Docker is the easiest way to run a **SCORPIOX BOT** node: one official image, one run command, and the node shows up in the SCORPIOX BOT web dashboard in a minute or two. This page takes you from "Docker is not installed yet" to a node you can control from your phone or another laptop.
+You have a machine that should host a **SCORPIOX BOT** node — a spare laptop, a VPS, a homelab box, a CI worker — and you want it online on the SCORPIOX BOT web with as little on that machine as possible. **Docker** gives you exactly that: one official image, one run command, and a node that survives reboots, upgrades, and restarts.
 
-Docs for SCORPIOX CODE @ `656a040`.
+Everything this page needs is two named volumes and a single `docker run`. The image does the onboarding for you — login, node name, node password, starter workspace — the first time you start it, and quietly reconnects on every start after that.
 
-> **The whole thing in one line:**
->
-> ```bash
-> docker run -it -v scorpiox-data:/root scorpioxinc/bot
-> ```
->
-> Log in once, set a node password once, and the node connects. The volumes make login and work survive restarts.
+Docs for SCORPIOX CODE @ `ade108f`.
+
+> **The whole idea in one line:** `docker run` a `scorpioxinc/bot` image with a data volume and a codebases volume, answer three prompts the first time, and your machine shows up in the SCORPIOX BOT web as a node you can drive from anywhere.
 
 ---
 
-## 1. Install Docker
+## Before you start: install Docker
 
-Install Docker Engine (Linux) or Docker Desktop (macOS, Windows) using the official guides — this page does not repeat their steps:
+This guide assumes you can run `docker run`. If you cannot, install Docker Engine or Docker Desktop and come back:
 
-- Linux: the Docker documentation for your distribution at [docs.docker.com/engine/install/](https://docs.docker.com/engine/install/)
-- macOS: [Docker Desktop for Mac](https://docs.docker.com/desktop/setup/install/mac-install/)
-- Windows: [Docker Desktop for Windows](https://docs.docker.com/desktop/setup/install/windows-install/)
+| Platform | Official install docs |
+|----------|-----------------------|
+| Linux | https://docs.docker.com/engine/install/ |
+| macOS | https://docs.docker.com/desktop/install/mac-install/ |
+| Windows | https://docs.docker.com/desktop/install/windows-install/ |
 
-Verify the install:
+Docker itself is out of scope for this page — no daemons to babysit, no VMs to configure, once it works.
 
-```bash
-docker --version
-```
+---
 
-Podman works too — the image and commands are the same.
+## Which image, and which tag
 
-## 2. Pull the image
+The official image is **`scorpioxinc/bot`** on Docker Hub. It bundles `scorpiox-bot` (the node supervisor) plus a minimal Linux base with `git`, `curl`, and CA certificates — enough for the node and its onboarding.
 
-The image is `scorpioxinc/bot`, published from the [scorpiox-bot-docker](https://git.scorpiox.net/SCORPIOX_INC/scorpiox-bot-docker) repo:
+| Tag | What it is | Use it for |
+|-----|------------|------------|
+| `edge` | Newest build on a temporary glibc base (Debian). **This is the working image today.** | Production and day-to-day running |
+| `<date-version>`, e.g. `2026-10-13-0754` | Pinned release, dated | Rollback and reproducibility |
+| `latest` | Newest release — **currently a preview** (Alpine base) | Preview only; it is being blocked by a glibc dependency until static musl bot builds land |
 
-| Tag | What it is |
-|---|---|
-| `latest` | The newest release. This is the working image today (a minimal Alpine/musl image; the build verifies every binary in it loads). |
-| `edge` | Newest untested build. The upstream repo currently marks the Debian-based build as the temporary working image; use it only if `latest` does not suit your host. |
-| `<scorpiox version>`, e.g. `2026-10-13-0754` | Pinned release tags for rollback. |
+The tags change as releases land — `latest` will become the working tag when the Alpine image is unblocked. Until then, use `edge`.
 
-Note: `latest` is currently built for x86_64 only.
+---
 
-```bash
-docker pull scorpioxinc/bot:latest
-```
-
-## 3. Run the node
+## The one-line run command
 
 ```bash
-docker run -it -v scorpiox-data:/root -v scorpiox-code:/codebases scorpioxinc/bot
+docker run -it --restart unless-stopped \
+  -v scorpiox-data:/root \
+  -v scorpiox-code:/codebases \
+  scorpioxinc/bot:edge
 ```
 
-Two volumes, two jobs:
+Every flag does exactly one job:
 
-- **`scorpiox-data:/root`** — everything the node remembers: your Scorpio+ login, the node name and password, logs. Because it is a named volume, login and node setup survive container removal and restarts.
-- **`scorpiox-code:/codebases`** — the projects folder. SCORPIOX CODE agents run with `/codebases` as their working directory.
+| Flag | What it does |
+|------|--------------|
+| `-it` | Interactive terminal. Required for the first run, because you type your account credentials and node password at prompts. |
+| `--restart unless-stopped` | If the container or the host reboots, Docker brings the node back up on its own. |
+| `-v scorpiox-data:/root` | Named volume for **everything the node owns**: your login credentials, the node identity and password, onboarding state, and logs. This is what makes the node persistent. |
+| `-v scorpiox-code:/codebases` | Named volume for your **project folders** — the code the agents inside the node will work on. |
 
-To use projects you already have, mount the folder instead of the named volume:
+### What each folder holds
+
+| Folder | Mount | Holds |
+|--------|-------|-------|
+| `/root` (the data volume) | `scorpiox-data` | `~/.scorpiox/` — login token, node settings (`bot-node.env`), onboarding state, logs. `~/.claude/scorpiox-env.txt` — the node's internal session settings, written by the image at first start. |
+| `/codebases` (the code volume) | `scorpiox-code` | Your projects. The image's working directory is `/codebases`, and each subfolder is one project a session can work on. |
+
+### Mounting a folder you already have
+
+Named volumes are the simplest option, but if your projects already live in a directory on the host, bind-mount it instead of a named volume:
 
 ```bash
-docker run -it -v scorpiox-data:/root -v ~/projects:/codebases scorpioxinc/bot
+docker run -it --restart unless-stopped \
+  -v scorpiox-data:/root \
+  -v /home/<you>/projects:/codebases \
+  scorpioxinc/bot:edge
 ```
 
-Inside the container, the working directory is `/codebases`.
+Now `/codebases` inside the container is literally your `~/projects` folder — same files, both sides, no copying.
 
-## 4. First run: three prompts
+### Why no `-p` port publishing
 
-The entrypoint walks you through onboarding the first time (it detects this from the data volume) and skips it afterwards:
+The node talks to the mesh hub over a reverse tunnel — it dials out, nothing dials in. There is no port to publish and no firewall hole to make.
 
-1. **Starter workspace** — you are asked whether to create a starter workspace (`bot-demo`) under `/codebases`. If `/codebases` already holds project folders you are offered the choice; otherwise the default is yes. The answer is remembered, and existing projects are never touched. (Set `SCORPIOX_CREATE_DEMO=y` or `SCORPIOX_CREATE_DEMO=n` to answer non-interactively.)
-2. **Login** — `scorpiox-bot login` asks for your Scorpio+ account. The login is stored in the `scorpiox-data` volume, so you only do it once.
-3. **Node password** — you choose a node password, typed at a prompt (never passed as an argument or environment variable). This is the password used to open the node from the SCORPIOX BOT web. The node name defaults to `<your-user-id>-docker`; you can change it with `-e SCORPIOX_NODE_NAME=my-node`.
+---
 
-Then the node connects to the mesh in the foreground. Press `Ctrl+C` to stop the container.
+## First run: the onboarding walkthrough
 
-Because the node joins the mesh over an outbound connection, **no inbound port needs to be opened** — the container reaches out, and the SCORPIOX BOT web reaches you through the tunnel. From there, controlling sessions (launching, watching, typing) works exactly as described in [Remote control from the web](scorpiox-bot.md).
+The first time you start the container, the image walks you through onboarding in order. Each step is skipped automatically the moment its state file exists, so you only ever answer these once.
 
-## 5. Run in the background, with restart
+### 1. Starter workspace prompt
+
+The image looks at `/codebases` first:
+
+- **If it finds project folders already there**, it lists them and asks:
+  `Also create a starter workspace 'bot-demo'? [y/N]` — the default is **no**.
+- **If `/codebases` is empty**, it asks:
+  `Create a starter workspace 'bot-demo'? [Y/n]` — the default is **yes**.
+
+A *starter workspace* is a small, git-initialized folder `bot-demo` under `/codebases` with an `AGENTS.md` that tells the agents who they are. It is a safe default for a brand-new node: a place to poke at, without touching your real projects.
+
+Your answer is remembered in the data volume, so it is asked **only once** — never again on restart, upgrade, or re-image. To change your mind later, delete the `demo=` line from the onboarding state file inside the data volume and re-run.
+
+### 2. Login to your Scorpio+ account
+
+If the node is not logged in yet, you are prompted for your account email and password (typed, not echoed). The credentials are stored in the **data volume** — `~/.scorpiox/auth.json` inside the container — so a restart, an upgrade, or even a fresh image never asks you to log in again.
+
+> **Heads-up for non-interactive runs:** if stdin is not a terminal (CI, scripts, `docker exec` without `-it`), the image cannot prompt you. If it finds you are not logged in, it stops and tells you to re-run once with `-it`. So: do your first run interactively.
+
+### 3. Node name and node password
+
+The node gets a name for the SCORPIOX BOT web dashboard. The default is your user id with `-docker` appended (for example `12345-docker`); you can set your own with `SCORPIOX_NODE_NAME=my-box` in the run command.
+
+Then you are prompted twice for a **node password**, echo off. This is the password you type when you open this node from the SCORPIOX BOT web — it is stored in the data volume, never in the image, never in the environment.
+
+### 4. Connect and stay foreground
+
+The image ends by connecting the node to the mesh hub and staying in the foreground. You should see the connection confirm, and your machine appear in the SCORPIOX BOT web as a node. `Ctrl+C` stops the container.
+
+> **What you do next is remote, not local.** Once the node is online, you drive it from the SCORPIOX BOT web — sessions, prompts, live terminal, fleet view. See [Remote Agent Control & Fleet Management with SCORPIOX BOT](scorpiox-bot.md). Sessions themselves are managed with [scorpiox-tmux](scorpiox-tmux.md).
+
+---
+
+## Running in the background, restarting, and service life
+
+The `--restart unless-stopped` flag is what turns the first interactive run into a service:
+
+| You want to | Do this |
+|-------------|---------|
+| Stop the node (and keep it stopped) | `docker stop <container>` — restart policy respects this; it will not come back on its own. |
+| Start it again | `docker start <container>` — login and node state are in the data volume; no prompts. |
+| Watch it live | `docker logs -f <container>` |
+| Re-run the onboarding (e.g. new account) | Remove the data volume: `docker volume rm scorpiox-data` — everything onboarding-related is re-prompted on the next start. |
+
+The container's lifecycle is entirely Docker's: no systemd unit, no `tmux` pane to keep alive, no login on the host to maintain.
+
+---
+
+## Upgrading the node
+
+The node's state is in the **volumes**, not in the image — so an upgrade is: pull the new image, recreate the container, same volumes. Login, node identity, and your projects all survive.
 
 ```bash
-docker run -d --restart unless-stopped -v scorpiox-data:/root -v scorpiox-code:/codebases scorpioxinc/bot
+# 1. Pull the new image
+docker pull scorpioxinc/bot:edge
+
+# 2. Stop and remove the old container (volumes are not touched)
+docker stop <container>
+docker rm <container>
+
+# 3. Start the new image with the same two volumes and flags
+docker run -it --restart unless-stopped \
+  -v scorpiox-data:/root \
+  -v scorpiox-code:/codebases \
+  scorpioxinc/bot:edge
 ```
 
-`--restart unless-stopped` brings the node back after reboots and crashes. Follow the logs with:
+No onboarding prompts — the state files are all already there in the data volume. The new image just connects the same node.
+
+If you want a pinned tag for rollback (e.g. `2026-10-13-0754`), run the same three steps with that tag instead of `edge`.
+
+---
+
+## Where your data lives
+
+Everything you care about is in the two named volumes. Nothing important lives in the image or in the container's writable layer:
+
+| Data | Location (in-container) | Volume |
+|------|-------------------------|--------|
+| Login token (`auth.json`) | `~/.scorpiox/` | `scorpiox-data` |
+| Node name and node password (`bot-node.env`) | `~/.scorpiox/` | `scorpiox-data` |
+| Onboarding state (starter workspace answer) | `~/.scorpiox/` | `scorpiox-data` |
+| Node logs | `~/.scorpiox/logs/` | `scorpiox-data` |
+| Node session settings (`scorpiox-env.txt`) | `~/.claude/` | `scorpiox-data` |
+| Your projects | `/codebases/` | `scorpiox-code` |
+| Starter workspace (`bot-demo`, if you accepted it) | `/codebases/bot-demo` | `scorpiox-code` |
+
+Inspect the data volume on the host with `docker volume inspect scorpiox-data`, or peek at a path inside a running container with `docker exec <container> ls -la /root/.scorpiox`.
+
+---
+
+## Knobs the image honours
+
+Secrets (login, node password) are always typed at prompts — never passed as environment variables. A handful of *non-secret* settings are read from the environment if you want to set them up front:
+
+| Variable | Effect |
+|----------|--------|
+| `SCORPIOX_NODE_NAME` | Node name shown in the SCORPIOX BOT web. Default: `<your user id>-docker`. |
+| `SCORPIOX_CREATE_DEMO` | `yes` or `no` — answers the starter workspace prompt non-interactively. Useful in CI. |
+| `SCORPIOX_WORKSPACE` | Starter workspace folder name under `/codebases`. Default: `bot-demo`. |
+
+---
+
+## A minimal day-to-day recipe
 
 ```bash
-docker logs -f <container>
+# First time, on the machine that will host the node
+docker pull scorpioxinc/bot:edge
+docker run -it --restart unless-stopped \
+  -v scorpiox-data:/root \
+  -v scorpiox-code:/codebases \
+  scorpioxinc/bot:edge
+# ... answer login, node name, node password, and the starter workspace prompt ...
+# ... open the SCORPIOX BOT web, find your node, drive it ...
+
+# Any later day, after a reboot or an upgrade
+docker start <container>          # and it is back, same node, same login
+docker logs -f <container>        # to watch it
 ```
 
-## 6. Upgrading
+That is the whole surface. One image, two volumes, one command, and a node that lives in the SCORPIOX BOT web and survives everything short of deleting the data volume.
 
-```bash
-docker pull scorpioxinc/bot:latest
-docker stop <container> && docker rm <container>
-# run the command from step 5 again
-```
+---
 
-Your login and node settings are in the `scorpiox-data` volume, so they survive the upgrade. To roll back, pull a pinned version tag (e.g. `scorpioxinc/bot:2026-10-13-0754`) and run that instead.
+## See also
 
-## Where data lives
-
-| Inside the container | Holds |
-|---|---|
-| `/root/.scorpiox` | Login token, node name and password (`bot-node.env`), logs |
-| `/root/.claude` | SCORPIOX CODE settings for agents running in this container |
-| `/codebases` | Projects and agent workspaces |
-
-Secrets are only ever typed at prompts; the entrypoint never takes passwords as arguments or environment variables.
-
-For how sessions run and are managed on a node, see the [SCORPIOX BOT](scorpiox-bot.md) page; for working with sessions inside a terminal multiplexer, see the tmux sessions guide linked from it.
+- [Remote Agent Control & Fleet Management with SCORPIOX BOT](scorpiox-bot.md) — the web dashboard, the headless API, and how you actually drive this node once it is online.
+- [Managing Agent Sessions with scorpiox-tmux](scorpiox-tmux.md) — session lifecycle: list, attach, watch, steer, kill.

@@ -1,153 +1,227 @@
-# Plugins in SCORPIOX BOT: The BotMarket Plugin System
+# Plugins in SCORPIOX BOT
 
-SCORPIOX BOT ships a dynamic plugin system: small native tools that appear inside the bot dashboard, install from the open [BotMarket](https://botmarket.scorpiox.net) catalogue with one click, update when a newer version exists, and disappear when you remove them — all without restarting any server. This page explains what a plugin actually is, how installation works on your node, how to browse and install from the in-product Marketplace, and how to author your own plugin.
+SCORPIOX BOT is a small, sharp tool until the day you want it to show you something it does not ship with — the GPU your job is saturating, the ports open on the box you are about to expose, the SQLite file your agent has been writing to. **Plugins** are how that happens without waiting for a release: a plugin is one native executable named `plugin_<name>` that lives on your node, and the bot runs it on demand and puts its page in front of you. A public catalogue, **BotMarket**, lists the plugins people have published, with their source and their checksums, and installs one onto your node in a click.
 
-Docs for SCORPIOX CODE @ `656a040`.
+Docs for SCORPIOX CODE @ `ce3b5cd`.
 
-> **The whole idea in one line:** a plugin is a single native executable named `plugin_<name>` sitting in a directory on your node; the bot finds it, runs it on demand, and you manage the whole lifecycle from Settings -> Plugins.
-
----
-
-## The trust model, stated plainly
-
-A plugin is **not** a sandboxed widget, not a browser extension, and not an interpreter script. It is a native executable that runs on your node **with the node user's own permissions** — the same permissions the user running `scorpiox-bot-api` has. That is what makes plugins fast and dependency-free, and it is also exactly why the BotMarket publishes full source and checksums: you should know what code will run before you run it.
-
-Two things keep this practical:
-
-- **Discovery is zero-config.** The server resolves `plugin_*` executables on every request, so dropping a binary into a plugin directory takes effect immediately — no server restart, ever.
-- **Every plugin is isolated to its user and node.** A plugin on one node is invisible to every other node; nothing is shared globally unless the operator deliberately deploys it that way.
+> **The whole idea in one line:** a plugin is a single native binary on your node — metadata, a JSON API and a web UI in the same file — and BotMarket is the open catalogue that installs it, with the source and the SHA-256 published next to every artifact.
 
 ---
 
-## Plugin directories
+## What a plugin actually is
 
-The bot discovers plugins by scanning the node's plugin directories:
+Be clear about this before installing anything.
 
-| Directory | Used when |
-|---|---|
-| `/workspace/.scorpiox/plugins/` | Preferred on BotCloud containers — it survives container restarts |
-| `~/.scorpiox/plugins/` | The general default (Windows: `%LOCALAPPDATA%\scorpiox\plugins\`) |
+- **A native executable, not a widget.** A plugin is a real binary, `plugin_<name>` (or `plugin_<name>.exe` on Windows), that the operating system runs with the permissions of the user who owns the node. It is not sandboxed, not interpreted, and not subject to a browser's security model. Everything it can read, it can read; everything it can run, it can run.
+- **One binary, three modes.** The same file answers metadata, JSON and its own web page. There is no manifest server, no plugin runtime, no dependency to install.
+- **Discovered on every request.** Drop the binary into a plugin directory and the bot finds it. There is no restart, no service to reload, no registry to edit.
+- **Scoped to you and your node.** A plugin on your node is visible to you. Another account on the same web front end does not see it and cannot reach it.
 
-Copy an executable named `plugin_<name>` into either directory (`plugin_<name>.exe` on Windows, plus `chmod +x` on Unix) and it shows up in Settings -> Plugins right away. No restart.
-
----
-
-## Browsing and installing: Settings -> Plugins
-
-Plugins have their own settings page since the November 2026 redesign: **Settings -> Plugins** (`/settings?sec=plugins`). It is no longer inside Settings -> Menus. Old links in the Settings -> Menus form are redirected to the new page automatically, so anything you have already published keeps working.
-
-Pick a node with the node selector at the top of the page — everything below acts on that node. The page has three tabs:
-
-| Tab | What it shows |
-|---|---|
-| **Installed (N)** | Every `plugin_*` executable the node reports, each with a master switch, placement chips, an **Open** link, a version pill, **Source**, and **Update** / **Remove** for BotMarket-managed plugins |
-| **Marketplace (M)** | The full BotMarket catalogue, merged with this node's state: search, category chips, per-plugin summary, target OS pill, and an **Install** button (or **Installed**) |
-| **Updates (K)** | Only the catalogue items with a newer version available. The tab is hidden while the count is 0 |
-
-The toolbar also carries **Rescan** (re-read the node's plugin directories and refresh the catalogue) and **Open BotMarket** (opens the public catalogue site in a new tab).
-
-### The install confirmation
-
-Clicking **Install** opens the untrusted-native-binary modal first. Before anything is downloaded, it shows you exactly:
-
-- **what code will run** (the plugin's published source and trust notice),
-- **on which node** it will run,
-- **at which commit** (the pinned source revision), and
-- **with which SHA-256 digest** (the checksum of the exact artifact you will get).
-
-You then have three choices:
-
-1. **Install the prebuilt artifact** — the node downloads the verified binary for this node's OS and architecture.
-2. **Install by building from the published source** — the node clones the pinned repository, compiles it locally, and runs the same verification before installing.
-3. **Copy the agent prompt** — a ready-made prompt you can paste into your SCORPIOX CODE agent to clone, audit, customize and install the plugin by hand.
-
-### What the installer verifies, in order
-
-Whether the mode is `prebuilt` or `source`, the node-side installer never skips the checks:
-
-1. Origin allowlist — only approved artifact hosts.
-2. **SHA-256 digest check** against the published checksum.
-3. **Executable magic-byte check** (a real ELF / Mach-O / PE binary, not an HTML error page).
-4. A **`--meta` smoke test** — the binary is run once to prove it prints valid plugin metadata.
-5. An **atomic rename** into the plugin directory, followed by a sidecar manifest that records what was installed.
-
-The manifest is what makes a plugin **managed**: only a plugin the installer put there (with its `plugin_<id>.manifest.json` sidecar) can be updated or removed from the UI. A plugin you copied in yourself gets a **Local** badge in the Installed tab, is never overwritten by the installer, and if a managed install collides with your own file the installer offers an explicit **Replace (keeps a backup)** — your original is moved aside to a backup file, never silently deleted.
-
-### Update and Remove
-
-For a managed plugin, the Installed tab shows **Update** when a newer version exists (it also appears in the Updates tab) and **Remove** to uninstall. Removing deletes the binary and its manifest — and, for plugins with a background process, stops that process first so nothing keeps running from a deleted file. Pairing and configuration data owned by a connector survives removal unless you explicitly ask for a purge.
-
-### Master switch and placement
-
-Each installed plugin has:
-
-- a **master switch** (`bot_plugin_<id>`) that turns the plugin off without removing it;
-- three **placement chips** — **Hub**, **Session Card**, **Chat** — choosing where the plugin appears in the bot UI (Sessions Hub menu, session card, chat floating window).
+That is the bargain: a plugin is as powerful as a shell command, which is why the market publishes the source and a digest for every artifact, and why the install dialog asks you to read before you click.
 
 ---
 
-## Published artifacts: six targets, pinned source
+## Where plugins live
 
-Every BotMarket plugin is published twice:
+| Directory | When to use it |
+|-----------|----------------|
+| `/workspace/.scorpiox/plugins` | Preferred on BotCloud containers. `/workspace` survives a container restart, so an installed plugin does too. |
+| `~/.scorpiox/plugins` | A workstation or a self-hosted node. On Windows this is `%LOCALAPPDATA%\scorpiox\plugins`. |
+| `BOT_PLUGIN_DIR` | Set this environment variable to point the bot at a different directory. |
 
-- **Prebuilt artifacts** under `https://dist.scorpiox.net/bot-plugins/` for six targets — `linux-x86_64`, `linux-x86_64-musl`, `linux-arm64-musl`, `macos-arm64`, `macos-x86_64`, `windows-x86_64` — each with a SHA-256 digest, plus a pinned `source.tar.gz`.
-- **Auditable C99 source** at a pinned commit on `https://plugingit.scorpiox.net/scorpiox-bot-plugin-<slug>.git`.
+The bot creates these directories on startup, so they are usually already there. Copy a binary in, make it executable on Unix (`chmod +x`), and it shows up in the plugin list on the next scan. Remove the file and it is gone.
 
-On Linux x86_64 the installer prefers the **static musl build** (`linux-x86_64-musl`): it is a statically linked ELF with no dynamic loader or libc version assumptions, so the same binary runs on Alpine, Debian, Ubuntu, Arch and everything in between. That is why a node almost never needs a compiler — and why "build from source" is offered as an option, not a requirement.
-
-The public catalogue itself is machine-readable: `https://botmarket.scorpiox.net/catalog/api?format=json` returns the full JSON catalogue (slug, id, version, category, trust notice, git repository and commit, build commands, per-target SHA-256 digests), and `https://botmarket.scorpiox.net/docs/llms.txt` is the agent-facing index.
+Keep helper binaries — anything a plugin shells out to — named *without* the `plugin_` prefix. The prefix is the only thing that marks a file as a plugin, and a helper that carries it will be listed as a UI plugin you can open.
 
 ---
 
-## Deep links
+## The three-mode contract
 
-Any plugin can be linked straight into the in-product installer:
+Every plugin in BotMarket is the same shape. One C file, no dependencies, one binary, three modes. This is the whole contract.
+
+| Mode | Trigger | Response |
+|------|---------|----------|
+| Metadata | `--meta` argument, or `SX_PLUGIN_META=1` in the environment | `{"name":"...","desc":"..."}` as JSON |
+| JSON API | `?action=...` or `?format=json` on the query string | `application/json` |
+| Web UI | a plain `GET` | `text/html` — the tool's page |
+
+Two rules that are easy to forget and expensive to debug:
+
+- **Never emit `Content-Length`.** The server computes the exact payload length itself. A second `Content-Length` header makes the reverse proxy reject the response.
+- **Honour `?embed=1`.** Your page is often rendered inside the chat surface or a settings panel. When `embed=1` is present, drop any standalone top bar so the tool fits the frame it was given.
+
+A minimal plugin, complete:
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+int main(int argc, char **argv)
+{
+    const char *qs = getenv("QUERY_STRING");
+
+    if ((argc > 1 && strcmp(argv[1], "--meta") == 0) || getenv("SX_PLUGIN_META")) {
+        puts("{\"name\":\"Ports\",\"desc\":\"Listening TCP\"}");
+        return 0;
+    }
+
+    if (qs && (strstr(qs, "action=") || strstr(qs, "format=json"))) {
+        printf("Content-Type: application/json; charset=utf-8\r\n\r\n"
+               "{\"ok\":true,\"items\":[]}\n");
+        return 0;
+    }
+
+    printf("Content-Type: text/html; charset=utf-8\r\n\r\n"
+           "<!DOCTYPE html><html><body><h1>Ports</h1></body></html>\n");
+    return 0;
+}
+```
+
+```bash
+cc -O2 -Wall -Wextra -o ~/.scorpiox/plugins/plugin_ports plugin_ports.c
+chmod +x ~/.scorpiox/plugins/plugin_ports
+```
+
+On a node with a password, read it from the `BOT_PASSWORD` environment variable and accept it either as the `X-Bot-Password` header or as the `pwd` parameter of the page URL — the chat frame appends it to the URL rather than setting a header, and a plugin that only checks one of the two will refuse the frame that renders it.
+
+### Metadata style the market enforces
+
+The catalogue is a grid of cards, and the card is only as useful as its two fields:
+
+- **Short Title — one or two words.** `sysmon`, `docker`, `ports`, `sqlite`. Not "System Monitoring Dashboard".
+- **Ultra-Concise Description — 15 characters or fewer.** `CPU & memory`, `Containers`, `Listening TCP`.
+
+The longer `title` and `summary` are free text and belong in the detail view, not on the card.
+
+---
+
+## Browsing and installing from BotMarket
+
+The public catalogue is **https://botmarket.scorpiox.net**. Inside the product, the same catalogue is a tab in your settings.
+
+**Settings → Plugins** has three tabs:
+
+- **Installed (N)** — every `plugin_*` executable this node reports, with its version, an **Open** link, a **Source** link, and — for anything BotMarket manages — **Update** and **Remove**. Each installed plugin also carries three placement chips: **Hub**, **Session Card** and **Chat**, plus a master switch. Those decide where the plugin appears: in the sessions hub's more menu, on a session card's menu, or as a floating window inside chat. A plugin you placed by hand still gets the chips; it simply has no version to update.
+- **Marketplace (M)** — the catalogue merged with this node's state. Search, category chips, the plugin's `--meta` badge, the one-line summary, the artifact target this node would install, a **Source** link, an **Agent Prompt** copy button, and **Install** (or **Installed** when it already is). **Rescan** refreshes both the node scan and the catalogue.
+- **Updates (K)** — only catalogue items with a newer version than this node runs. The tab stays hidden while its count is zero.
+
+### What the install dialog tells you
+
+Nothing installs the moment you click **Install**. The untrusted-native-binary dialog opens first, and it states the four things you should know:
+
+1. **What code will run** — the plugin and its published capabilities.
+2. **Which node** — the machine that will execute it, not the web front end you are looking at.
+3. **Which commit** — the exact pinned source revision, with a link to the public repository.
+4. **Which SHA-256** — the digest of the artifact, so you can verify the bytes yourself.
+
+Then it offers three routes, and all three are legitimate:
+
+- **Install Prebuilt** — download the artifact built for this node, verify it, put it in place.
+- **Build from Source on Node** — clone the pinned source on the node and compile it there. Slower, needs a compiler, and leaves you with a binary you built yourself from source you can read.
+- **Agent Prompt** — copy a ready-made prompt into SCORPIOX BOT chat and let your agent do the clone, audit, customise and compile for you. This is the route to take when you want the plugin *changed* for your setup, not just installed.
+
+Deep link straight to a plugin's card:
 
 ```
 https://bot.scorpiox.net/settings?sec=plugins&tab=market&install=<slug>
 ```
 
-Add `&node=<nid>` to target a specific node. The tab accepts `installed`, `market` or `updates`, and `&install=<slug>` opens the confirmation modal for that plugin. Links in the older Settings -> Menus form (for example `/settings?sec=menus&tab=market&install=<slug>`) redirect to the new page, so bookmarks and shared links keep working.
+### What the installer verifies
+
+The node does not trust the download blindly. In order:
+
+1. The artifact URL must be on the published distribution host — anything else is refused unless the operator has explicitly allowed untrusted origins.
+2. The bytes are hashed and compared against the stated SHA-256. A mismatch aborts and the temporary file is deleted.
+3. The file's first bytes must be a real executable for this platform. This is what stops an HTML error page that was saved as a binary during an outage from being installed and run.
+4. The binary is executed once with metadata mode requested, and its answer must be valid JSON with a name and a description. A crash or a non-JSON answer aborts the install.
+5. Only then is the file moved into place and a small sidecar manifest written next to it, recording the slug, version, install method, target, digest and source commit.
+
+**Remove** reverses it, and it will only ever delete a plugin from your own plugin directory. Operator-installed plugins are refused.
+
+---
+
+## The published artifacts
+
+Every plugin ships six binaries under **https://dist.scorpiox.net/bot-plugins/<slug>/<version>/**, each with a digest in the manifest:
+
+| Target | What it is |
+|--------|------------|
+| `linux-x86_64` | glibc x86_64 ELF |
+| `linux-x86_64-musl` | static musl x86_64 ELF — the preferred Linux target |
+| `linux-arm64-musl` | static musl aarch64 ELF |
+| `macos-arm64` | Apple Silicon Mach-O |
+| `macos-x86_64` | Intel macOS Mach-O |
+| `windows-x86_64` | native Win64 static PE |
+
+A Linux node asks the installer which target it should use and gets the static musl build as its first choice, because one static binary runs unchanged on Alpine, Debian, Ubuntu, Arch and Omarchy. It falls back to the glibc build only when there is a reason to.
+
+The directory also carries `SHA256SUMS` and a `source.tar.gz` — an archive of the exact pinned commit. Everything needed to verify or rebuild a plugin is in one place, and it works offline once downloaded.
 
 ---
 
 ## The source-first track
 
-If you would rather not run someone else's binary unread, do the audit yourself — the market is designed for it:
+Prebuilt binaries are the fast path. The other path is the one that makes this market worth having: **every plugin is public C99 source at a pinned commit.**
 
-1. **Clone** the plugin's public repository at its pinned commit (anonymous clone, no credentials needed).
-2. **Read the source** and be able to state: every command it can run, every file it opens, every port or path it reads, and any outbound network call (the official set makes none).
-3. **Customize** if you want — house rules ship with the market (see below).
-4. **Compile and smoke-test**: build with the manifest's build command, then run `SX_PLUGIN_META=1 ./plugin_<name> --meta` — it must print `{"name":"...","desc":"..."}`.
-5. **Install** by copying the binary into a plugin directory, or let the node's installer do the verification for you.
+```
+https://plugingit.scorpiox.net/scorpiox-bot-plugin-<slug>.git
+```
 
-On a node with a full toolchain, choose **build from source** in the install modal and the node runs steps 1 and 4-5 itself. On a slim container where `cc` is unavailable, fall back to the prebuilt artifact — with the SHA-256 digest still verified.
+Anonymous read is allowed — `git clone`, browse the history, download an archive, and read every line before a binary ever touches your machine. Each card in the catalogue links its repository and its commit.
 
----
+Because the source is one dependency-free C file, an agent can do in seconds what used to be a packaging project. Paste this into SCORPIOX BOT chat:
 
-## Writing your own plugin: the single-binary three-mode contract
+> Clone `https://plugingit.scorpiox.net/scorpiox-bot-plugin-<slug>.git`, audit `src/plugin_<id>.c` for anything unsafe, customise it for my setup, compile it natively on this machine, verify `--meta`, and install it to `~/.scorpiox/plugins/`.
 
-Every plugin in the market is the same shape: one executable, no dependencies, three modes selected by how it is invoked.
+That is the whole workflow: clone, audit, edit, `cc -O2`, copy. No SDK, no version pin, no rebuild pipeline. If you would rather read the procedure yourself first:
 
-| Mode | Invocation | Output |
-|---|---|---|
-| **Metadata** | `--meta`, or the environment variable `SX_PLUGIN_META=1` | `{"name":"Display Title","desc":"Short description"}` on stdout, exit 0 |
-| **API / data** | a query string such as `?action=...` or `?format=json`, or POST | `application/json` |
-| **HTML UI** | a plain GET | `text/html` — the tool's page, honouring `?embed=1` when rendered inside another page (hide the standalone top bar) |
-
-The rules that matter:
-
-- **Never emit `Content-Length` yourself** — the server computes it.
-- Name helper binaries **without** the `plugin_` prefix, or they will be listed as UI plugins too.
-- The market enforces short metadata: the title is **1-2 words**, the description is **15 characters or fewer**.
-- The UI must be responsive down to 390 px, support dark and light via `prefers-color-scheme`, and load no external CDN scripts — plugin pages run offline, under a strict content-security policy.
-
-That is the whole contract. If your tool implements exactly these three modes, it is a SCORPIOX BOT plugin — and it will install, update and render like every market plugin without any extra registration step.
+- **https://botmarket.scorpiox.net/docs/llms.txt** — the agent-readable index: every plugin, its clone URL, its commit, plus the full contract.
+- **https://botmarket.scorpiox.net/catalog/api?format=json** — the live catalogue as data.
+- **https://dist.scorpiox.net/bot-plugins/index.json** — every published artifact and its digest.
 
 ---
 
-## Where to go next
+## Writing your own
 
-- [SCORPIOX BOT](scorpiox-bot.md) — the bot surface itself: nodes, sessions, chat, and how the web tier proxies to your nodes.
-- [DOCKER](docker.md) — running your bot nodes as containers (BotCloud); the plugin directory that survives restarts lives there.
-- The public catalogue and agent docs at `https://botmarket.scorpiox.net` — live plugin list, trust notices, and per-target digests.
+1. **Copy the starter.** The market publishes a complete single-binary plugin, a Makefile with native, musl, Win64 and macOS targets, and a Windows build script, at **https://botmarket.scorpiox.net/docs/sdk?file=plugin_starter.c**. Change three defines, run `make`.
+2. **Name it `plugin_<name>`.** Lowercase, letters, digits, hyphens and underscores, up to 56 characters after the prefix.
+3. **Answer `--meta` first.** The card in the marketplace is only as good as those two fields.
+4. **Build the page for the frame.** Assume 390 pixels wide on a phone and a floating window inside chat. Honour `?embed=1`, and never emit `Content-Length`.
+5. **Ship it where it can be found.** In the container, `/workspace/.scorpiox/plugins`. On a laptop, `~/.scorpiox/plugins`.
+
+Then open **Settings → Plugins**, click **Rescan**, and switch on the placements you want. No restart.
+
+If you want it in the public catalogue, the same rules apply that the market enforces on everything else: clean source, no secrets, no internal addresses, a pinned commit, a SHA-256 for every artifact, and honest metadata.
+
+---
+
+## Safety, in one place
+
+- **A plugin is native code with your permissions.** Install from a source you have looked at, or one you trust. The dialog exists to make that decision possible, not to make it for you.
+- **The digest is the check.** The installer verifies the SHA-256 and the executable format before it runs anything.
+- **The source is the deeper check.** Every plugin's C99 source is public at a pinned commit, and the whole clone-audit-compile path is supported by design.
+- **Plugins are per user, per node.** Discovery and execution are scoped to the account and the node; another user on the same front end gets nothing.
+- **Remove means remove.** Deleting a plugin from your own plugin directory takes it off the menus immediately.
+
+---
+
+## Quick recipe: install one and open it
+
+1. Open **Settings → Plugins → Marketplace**.
+2. Find the plugin — for example `sysmon` — and read its summary, target and source link.
+3. Click **Install**. In the dialog, confirm the node, the commit and the SHA-256, then choose **Install Prebuilt**.
+4. Back on the **Installed** tab, click **Rescan**, then switch on the placements you want — **Hub**, **Session Card**, **Chat**.
+5. Open **Chat** and pick the plugin from the more menu. The tool renders in a floating window next to your session.
+
+To try the source route instead, choose **Agent Prompt** in step 3 and paste it into chat.
+
+---
+
+## Related
+
+- [SCORPIOX BOT](/scorpiox-bot) — the chat surface, node selection, and the settings this page points into.
+- [Docker](/docker) — running SCORPIOX BOT on a container node, where `/workspace/.scorpiox/plugins` keeps your plugins across restarts.
+- [Configuration & Profiles](/scorpiox-env) — environment variables, including `BOT_PLUGIN_DIR`.
+- [BotMarket](https://botmarket.scorpiox.net) — the public catalogue.
+- [plugingit.scorpiox.net](https://plugingit.scorpiox.net) — public source for every published plugin.

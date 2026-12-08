@@ -2,13 +2,11 @@
 
 You have a set of tools your agents should be able to call — a script that queries your database, a binary that talks to a device, a Python script that scrapes a page. The usual path to exposing them as MCP tools is to install a Node.js or Python MCP SDK, write a server class, register each tool by hand, manage a runtime and a dependency tree, and then bolt on authentication, TLS termination, and a deploy pipeline.
 
-**scorpiox-server** skips all of that. It is the same single native binary you already use to serve sites and routes. You put your tools in a folder, point the binary at it, and every executable in that folder is now an MCP tool on a Streamable HTTP endpoint. Authentication (a static Bearer token or full OAuth 2.1 with PKCE), IP whitelisting, CORS restriction, process-tree cleanup on timeout, and git auto-deploy are all built in. No runtime to install on the host, no SDK to pin, no `node_modules` to audit. Works on Linux, macOS, and Windows from the same release.
+**scorpiox-server** skips all of that. It is the same single native binary you already use to serve sites and routes. You put your tools in a folder, point the binary at it, and every executable in that folder is now an MCP tool on a Streamable HTTP endpoint. Authentication (a static Bearer token or full OAuth 2.1 with PKCE), IP whitelisting, CORS restriction, process-tree cleanup on timeout, and git auto-deploy are all built in. No runtime to install on the host, no SDK to pin, no `node_modules` to audit.
 
-Docs for SCORPIOX CODE @ `656a040`.
+Docs for SCORPIOX CODE @ `ddc4807`.
 
 > **The whole idea in one line:** one native binary, zero dependencies, cross-platform — the folder listing is the tool list, the `--schema` output is the tool description, the exit code is the error flag, and auth, IP lock, CORS, timeout cleanup, and git deploy are all flags.
-
-For the MCP **client** side of SCORPIOX CODE — calling remote or local MCP servers, OAuth login, token caching — see [Native MCP 2.0 & OAuth 2.1](mcp.md). This page is the server side: turning any machine into an MCP server.
 
 ---
 
@@ -21,12 +19,12 @@ For the MCP **client** side of SCORPIOX CODE — calling remote or local MCP ser
 | `POST /mcp` with `tools/call` + `arguments` JSON | Runs the tool with the arguments as a JSON object on stdin |
 | stdout | The tool result text |
 | Exit code `0` | `isError: false` |
-| Exit code non-zero | `isError: true` (the output text is still returned to the client) |
-| Idle for longer than `SERVER_SCRIPT_TIMEOUT` (default 300 s) | The server kills the tool and its children and returns a timeout error |
+| Exit code non-zero | `isError: true` (the stderr/stdout text is still returned) |
+| Idle for longer than `SERVER_SCRIPT_TIMEOUT` (default 300 s) | The server kills the process and its children, and returns a timeout error |
 
-Keep shared helper modules outside the served folder — only executables in the folder become tools. Use `MCP_TOOL_EXCLUDE=helper-*,setup,*.bak` (comma-separated glob patterns) to drop specific files from the tool list.
+Keep helper modules outside the served folder — only executables in the folder become tools. Use `MCP_TOOL_EXCLUDE=helper-*,setup,*.bak` (glob patterns) to drop specific files from the tool list.
 
-The protocol is MCP JSON-RPC 2.0 over Streamable HTTP on `POST /mcp`. The server accepts protocol versions `2025-06-18`, `2025-03-26`, and `2024-11-05` (it echoes back whichever the client requested among those, defaulting to `2024-11-05`). It handles `initialize`, `ping`, `tools/list`, `tools/call`, and `notifications/*` (the latter answered with HTTP `202 Accepted` and an empty body, per the Streamable HTTP spec). JSON-RPC `id` may be a string, integer, or `null`. Responses are `application/json` rather than a streaming event feed, which is fully within the contract for request/response traffic.
+The protocol is MCP JSON-RPC 2.0 over Streamable HTTP on `POST /mcp`. The server accepts protocol versions `2025-06-18`, `2025-03-26`, and `2024-11-05` (it echoes back whichever the client requested among those, defaulting to `2024-11-05` for older clients). It handles `initialize`, `ping`, `tools/list`, `tools/call`, and `notifications/*` (the latter answered with HTTP `202 Accepted` and an empty body, per the Streamable HTTP spec). JSON-RPC `id` may be a string, integer, or `null`.
 
 ---
 
@@ -57,9 +55,18 @@ Rules for `--schema` output:
 
 - Line 1: the tool description (becomes the MCP tool `description`).
 - Lines 2+: `param_name:type:description:required|optional`, where `type` is one of `string`, `number`, `integer`, `boolean`.
-- Parameters marked `required` are listed in the schema's `required` array; parameters marked `optional` are declared but not required.
-- The schema command has a 5-second budget. If it times out or exits non-zero, the tool is still registered but with an empty description and no parameters. Tool discovery runs at startup, so restart the server after editing a `--schema`.
-- At runtime: `arguments` arrive as a JSON object on stdin; stdout becomes the result text; a non-zero exit code becomes `isError: true`.
+- Parameters marked `required` are listed in the schema's `required` array; parameters marked `optional` are still declared but not required.
+- The schema command has a 5-second budget. If it times out or exits non-zero, the tool is still registered but with an empty description and no parameters — restart the server after editing a `--schema` to refresh, since tool discovery runs at startup.
+
+Rules for the call itself:
+
+- **stdin**: a JSON object containing the tool `arguments` (e.g. `{"name":"Ada"}`).
+- **stdout**: the tool result text (plain text or a JSON string). Trailing whitespace is stripped.
+- **exit code**: `0` = success; anything else = `isError: true` on the result.
+
+---
+
+## Launch modes
 
 Server flags go on the command line (or via `-e KEY=VAL` / `scorpiox-env.txt`). They are consumed by `scorpiox-server` only and are **not** passed to your tool child processes — if a tool needs an environment variable, export it in the process environment (systemd `Environment=`, shell `export`, etc.).
 
@@ -71,9 +78,9 @@ scorpiox-server --mcp-only --name my-mcp -p 8888 \
   -e SERVER_ROUTE_PREFIX=/
 ```
 
-- `--mcp-only` serves MCP and nothing else: direct CGI routes, `/api/otp`, the catch-all `_fallback`, and static files are all disabled (they answer `404`). Only `POST /mcp`, the OAuth endpoints (when OAuth is on), and `GET /api/ping` remain. Use `--mcp` (without `-only`) only when you deliberately want CGI routes and MCP tools sharing one port.
+- `--mcp-only` serves MCP and nothing else: direct CGI routes, `/api/otp`, the catch-all `_fallback`, and static files are all disabled. Only `POST /mcp`, the OAuth endpoints (when OAuth is on), and `GET /api/ping` remain. Use `--mcp` (without `-only`) only when you deliberately want CGI routes and MCP tools sharing one port.
 - `--name my-mcp` sets the server name reported in `initialize` (equivalent to `MCP_SERVER_NAME=my-mcp` in config).
-- `--mcp-dir <path>` is a dedicated MCP tool folder, separate from the CGI script directories. `SERVER_SCRIPT_DIR` also works.
+- `SERVER_ROUTE_PREFIX=/` is cosmetic for MCP mode (the MCP endpoint is always `/mcp`), but keeps the rest of the config tidy.
 
 Endpoint: `POST http://127.0.0.1:8888/mcp`.
 
@@ -96,17 +103,17 @@ scorpiox-server --mcp-only --name my-mcp -p 8888 \
 
 What each of those does:
 
-| Setting | Effect |
+| Flag | Effect |
 |---|---|
-| `MCP_AUTH_TOKEN=<secret\|/path/to/file>` | `POST /mcp` requires `Authorization: Bearer <token>`. The value may be inline or a path to a file; an unreadable or empty file fails fast at startup. Comparison is constant-time (no timing leak). A missing or wrong token gets `401` with `WWW-Authenticate: Bearer`. |
-| `SERVER_IP_WHITELIST=1.2.3.4,10.0.0.0/8` | Comma-separated IPs/CIDRs. Anything else gets `403 Forbidden`. Empty means allow all. |
-| `SERVER_TRUSTED_PROXIES=none` | The whitelist checks the **strict TCP peer address** only. Spoofed `X-Forwarded-For` / `X-Real-IP` headers are ignored (a spoofed header gets `403`). Set an exact CIDR list instead to trust specific proxies. |
-| `SERVER_CORS_ORIGIN=none` | No wildcard CORS headers, and any request carrying a cross-origin `Origin:` is rejected with `403` (including `OPTIONS` preflight). Default is `*`. |
-| `SERVER_SCRIPT_TIMEOUT=120` | Idle timeout in seconds (no stdout output). Default is 300. On timeout the server sends `SIGTERM`, waits 100 ms, then `SIGKILL`s the tool; on Windows the whole job object is terminated, so children die too. The client receives a timeout error (`isError: true`), never a wedged request. |
+| `MCP_AUTH_TOKEN=<secret\|/path/to/file>` | `POST /mcp` requires `Authorization: Bearer <token>`. The value may be inline or a path to a file; an unreadable or empty file fails fast at startup. Comparison is constant-time (no timing leak). |
+| `SERVER_IP_WHITELIST=127.0.0.1,10.0.0.0/8` | Comma-separated IPs/CIDRs. Anything else gets `403 Forbidden`. |
+| `SERVER_TRUSTED_PROXIES=none` | The whitelist checks the **strict TCP peer address** only. Spoofed `X-Forwarded-For` / `X-Real-IP` headers are ignored. (Set a CIDR list instead to trust specific proxies.) |
+| `SERVER_CORS_ORIGIN=none` | No wildcard CORS headers, and any request carrying a cross-origin `Origin:` is rejected with `403`. |
+| `SERVER_SCRIPT_TIMEOUT=120` | Idle timeout in seconds (no stdout output). Default is 300. On timeout the server sends `SIGTERM`, waits 100 ms, then `SIGKILL`s the tool (on Windows, the whole job object, so children are killed too) and returns a timeout error to the client. |
 
 ### 3. External / cloud MCP clients (TLS proxy + OAuth 2.1)
 
-Cloud MCP clients such as Gemini, Claude, and ChatGPT connectors authenticate with OAuth 2.1, and they need a stable public URL. Put a TLS-terminating reverse proxy in front of `scorpiox-server`, then enable the built-in OAuth 2.1 authorization server:
+Cloud MCP clients (Gemini, Claude, ChatGPT, and the like) authenticate with OAuth 2.1 using `client_id` + `client_secret`, and they need a stable public URL. Put a TLS-terminating reverse proxy in front of `scorpiox-server`, then enable the built-in OAuth 2.1 authorization server:
 
 ```bash
 scorpiox-server --mcp-only --name my-mcp -p 8888 \
@@ -122,7 +129,7 @@ scorpiox-server --mcp-only --name my-mcp -p 8888 \
   -e MCP_AUTH_TOKEN=/etc/my-mcp.token
 ```
 
-OAuth 2.1 is opt-in and only activates when **both** `MCP_OAUTH_CLIENT_ID` and `MCP_OAUTH_CLIENT_SECRET` are set — setting just one fails startup with an error. Each value may be inline or a file path. The `client_secret` doubles as the HS256 signing key for the tokens the server issues.
+OAuth 2.1 is opt-in and only activates when **both** `MCP_OAUTH_CLIENT_ID` and `MCP_OAUTH_CLIENT_SECRET` are set (setting just one fails startup). Each value may be inline or a file path. The `client_secret` doubles as the HS256 signing key for the tokens the server issues.
 
 Endpoints served automatically (pure C, fork-safe and thread-safe across Linux / macOS / Windows):
 
@@ -131,18 +138,19 @@ Endpoints served automatically (pure C, fork-safe and thread-safe across Linux /
 | `POST /mcp` returning `401` with `WWW-Authenticate: Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource"` when unauthenticated | RFC 9728 |
 | `GET /.well-known/oauth-protected-resource` (and `/.well-known/oauth-protected-resource/mcp`) | RFC 9728 Protected Resource Metadata |
 | `GET /.well-known/oauth-authorization-server` and `/.well-known/openid-configuration` | RFC 8414 Authorization Server Metadata |
-| `GET/POST /oauth/authorize` | HTML consent page; `POST` verifies `client_secret` (wrong secret gets `401`), preserves long encrypted `state` values, and redirects with a single-use `code` |
-| `POST /oauth/token` | Grants: `client_credentials`, `authorization_code` (PKCE `S256` and `plain`), `refresh_token`. Client credentials accepted via `Authorization: Basic` or form/JSON body |
+| `GET/POST /oauth/authorize` | HTML consent page; `POST` verifies `client_secret`, preserves long encrypted `state` values, and redirects with a single-use `code` |
+| `POST /oauth/token` | Grants: `client_credentials`, `authorization_code` (PKCE `S256` and `plain`), `refresh_token`. Client credentials accepted via `Authorization: Basic` or form/JSON body. |
 
 Token semantics:
 
 - Access tokens are HS256 JWTs, valid for `MCP_OAUTH_TOKEN_TTL` seconds (default 3600).
-- Authorization codes are single-use, valid for 120 seconds. Refresh tokens are valid for 30 days.
-- `MCP_PUBLIC_URL` is the canonical external URL used in all metadata documents and the `WWW-Authenticate` header.
-- `MCP_OAUTH_REDIRECT_URIS=https://client.example/cb,https://...` is an optional `redirect_uri` prefix allowlist.
+- Authorization codes are single-use (atomic consumption), valid for 120 seconds.
+- Refresh tokens are valid for 30 days.
+- `MCP_PUBLIC_URL` is the canonical external URL used in all metadata documents and the `WWW-Authenticate` header. If unset, it is derived from the `X-Forwarded-Proto` / `X-Forwarded-Host` (or `Host`) headers of the incoming request, falling back to `http://localhost:<port>`.
+- `MCP_OAUTH_REDIRECT_URIS=https://client.example/cb,https://...` is an optional `redirect_uri` prefix allowlist. Without it, any `https://` URI (or `http://localhost` / `http://127.0.0.1`) is accepted.
 - Use `SERVER_CORS_ORIGIN=https://mcp.example.com` (not `none`) so the same-origin browser `POST /oauth/authorize` consent step succeeds while third-party origins are still blocked with `403`.
 
-Both the static Bearer token and OAuth 2.1 access tokens are accepted on `/mcp` — either one passes authentication, so you can keep a trusted-CLI path (static token) while cloud clients use OAuth. Refresh tokens are **not** accepted as Bearer credentials on `/mcp`.
+Both the static Bearer token and OAuth 2.1 access tokens are accepted on `/mcp` — either one passes authentication, so you can keep a trusted-CLI path (static token) while cloud clients use OAuth.
 
 ### 4. Git auto-deploy
 
@@ -153,16 +161,10 @@ scorpiox-server -r https://git.example.com/org/my-mcp-tools.git -b main --poll 1
 - `-r <url>` clones the repo and serves it as the tool folder.
 - `-b <branch>` tracks a branch (default `main`).
 - `--poll <seconds>` sets the poll interval (default 10). When a new commit appears, the server pulls and re-serves automatically.
-- `SERVER_GIT_CACHE_DIR` overrides where the clone lives; `SERVER_GIT_PAT` supplies a personal access token for private repos.
+- `SERVER_GIT_CACHE_DIR` overrides where the clone lives. Default: `$XDG_CACHE_HOME/scorpiox-server` (or `~/.cache/scorpiox-server`, or a 0700 `/tmp/scorpiox-server-<uid>` on Linux/macOS); `%LOCALAPPDATA%\scorpiox-server` on Windows.
+- `SERVER_GIT_PAT` supplies a personal access token for private repos.
 
 Deployment is a git push. No CI, no reverse-proxy config, no runtime.
-
-### 5. Built-in host tools and stdio
-
-Two extra launch modes round out the picture:
-
-- `scorpiox-server --mcp-host-tools -p 8186` exposes the built-in host bash tools as MCP tools over Streamable HTTP, with fail-closed authentication (no auth, no tools).
-- `scorpiox-server --mcp-host-stdio` runs the same built-in tools over stdio for local clients that expect a stdio MCP server.
 
 ---
 
@@ -188,13 +190,14 @@ curl -sS -X POST http://127.0.0.1:8888/mcp \
   -d '{"jsonrpc":"2.0","id":"1","method":"tools/list"}'
 ```
 
-Or use the SCORPIOX CODE MCP client:
+Or use the SCORPIOX CODE MCP clients:
 
 ```bash
 scorpiox-mcp-httpclient http://127.0.0.1:8888/mcp list
+scorpiox-mcp-httpclient http://127.0.0.1:8888/mcp call greet '{"name":"Ada"}'
 ```
 
-`GET /api/ping` is a handy health check — it stays available in `--mcp-only` mode. Any MCP client that speaks Streamable HTTP works too: add `http://host:port/mcp` as the server URL.
+`GET /api/ping` returns `ok` and is a handy health check (it stays available in `--mcp-only` mode).
 
 ---
 
@@ -202,22 +205,16 @@ scorpiox-mcp-httpclient http://127.0.0.1:8888/mcp list
 
 | Stack | What it needs | What scorpiox-server does differently |
 |---|---|---|
-| Node.js MCP SDK | Node runtime, `npm install`, a TypeScript/JavaScript server class, per-tool registration, separate auth middleware, a deploy pipeline | One native binary; the folder listing is the tool list; auth/IP/CORS/timeout are flags |
-| Python `mcp` (FastMCP) | Python runtime + venv, SDK pin, decorator registration, a separate ASGI server + TLS | No runtime, no venv, no SDK pin; `--schema` output is the registration |
+| Node.js `@modelcontextprotocol/sdk` | Node runtime, `npm install`, TS/JS server class, per-tool registration, a separate auth middleware, a deploy pipeline | One native binary; the folder listing is the tool list; auth/IP/CORS/timeout are flags |
+| Python `mcp` (FastMCP) | Python runtime + venv, SDK pin, decorator registration, separate ASGI server + TLS | No runtime, no venv, no SDK pin; `--schema` output is the registration |
 | A web framework (Express/ASP.NET) + MCP middleware | Runtime, framework, reverse proxy, JWT/OAuth wiring, static + API coexistence | Single binary where the file layout is the routing table and git push is the deploy |
 
 The pattern across all of them is the same: a runtime to install, a framework to learn, a config file to write, a pipeline to maintain. `scorpiox-server --mcp` collapses that into one binary — and the same folder of scripts can simultaneously be served as HTTP routes (`--mcp` without `-only`) or as pure MCP tools (`--mcp-only`).
 
 ---
 
-## The built-in MCP server skill
-
-SCORPIOX CODE ships a built-in skill that teaches the agent to use `scorpiox-server --mcp` / `--mcp-only` whenever you ask it to create, expose, or deploy an MCP server — following the rules above (dedicated `--mcp-only` servers, one executable per tool, auth and IP lock always on, flags via `-e`). It is enabled by default; opt out per project with `SKILL_PREFERRED_MCP_SERVER=0` in `<project>/.claude/scorpiox-env.txt`, or per user with `sx -e SKILL_PREFERRED_MCP_SERVER=0`. You can also override its instructions with your own `.claude/skills/preferred-mcp-server/SKILL.md`.
-
----
-
 ## See also
 
-- For the MCP **client** side of SCORPIOX CODE (calling remote or local MCP servers, OAuth 2.1 PKCE login, token caching), see [Native MCP 2.0 & OAuth 2.1](mcp.md).
-- For the full HTTP server surface (routes, JWT auth, mesh/inverted transport, static files, proxy routes), see [Serving Sites with scorpiox-server](scorpiox-server.md).
-- For the configuration cascade (profiles, per-project files, environment overrides) that backs every flag above, see [Configuration and Profiles](scorpiox-env.md).
+- For the MCP **client** side of SCORPIOX CODE (calling remote or local MCP servers, the OAuth 2.1 PKCE login, token caching), see [MCP 2.0 & OAuth 2.1 architecture](../../655c38f/en/mcp.md).
+- For the full HTTP server surface (routes, JWT auth, mesh/inverted transport, static files, Wisp, proxy routes), see [Serving Sites with scorpiox-server](../../41b090b/en/scorpiox-server.md).
+- For the configuration cascade (profiles, per-project files, environment overrides) that backs every flag above, see [Configuration and Profiles](../../41b090b/en/scorpiox-env.md).

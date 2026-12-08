@@ -1,176 +1,347 @@
 # Serving Sites with scorpiox-server
 
-Most web deployment advice assumes you will assemble a stack: install a web server, configure virtual hosts, wire a reverse proxy, add an application framework, manage a runtime, and set up a deploy pipeline that copies files to a box. `scorpiox-server` — the HTTP server built into SCORPIOX CODE — collapses that stack into one native binary with no dependencies. You point it at a folder of Python scripts or native executables, and the file layout *is* the routing: each script you drop in becomes a URL route, served over HTTP or HTTPS-with-a-front-terminator, with built-in JWT authentication, git-push deployment, an MCP server mode, and a mesh transport for boxes behind NAT — all from the same binary.
+`scorpiox-server` is SCORPIOX CODE's built-in HTTP server. Point it at a folder — or at a git repository — and every file in it becomes a route: a Python script or a compiled native executable that answers a URL. There is no framework to bootstrap, no runtime to install beside it, and no separate web root to keep in sync. The routing *is* the file layout, and a deploy is a `git push`.
 
-Docs for SCORPIOX CODE @ `656a040`.
+This page is the operator's guide: how routes resolve, what a script receives, how the HTML-plus-JSON contract works, how to deploy from git, every configuration key and default, JWT authentication, MCP mode, and the reverse-tunnel mesh that lets a node behind NAT join a hub without opening a port.
 
-> **The whole idea in one line:** every script in a served folder is a route, deployment is a `git push`, authentication is a config line, and every page speaks both HTML and machine-readable JSON — one static binary replaces the whole traditional web stack.
+Docs for SCORPIOX CODE @ `e30b171`.
 
----
-
-## How scorpiox-server compares to the mainstream options
-
-Operators evaluating how to serve a site usually reach for IIS, Apache, nginx, or ASP.NET Core Kestrel. Those are all capable — and all of them are *layers* that must be installed, configured, and kept alive separately from your application. Here is what that actually costs, and what `scorpiox-server` does differently:
-
-| | IIS / Apache / nginx | ASP.NET Core (Kestrel) | scorpiox-server |
-|---|---|---|---|
-| What you install | Web server software, plus a runtime per app (PHP, Python/WSGI, FastCGI, .NET) | The .NET runtime and a published app | One native binary, zero dependencies |
-| Routing model | Virtual hosts, rewrite rules, config files | An app framework with startup configuration and middleware | The file layout: script name = route name |
-| Authentication | Modules or app-level code per stack | App framework middleware | Built-in JWT validation via config keys |
-| Deployment | Copy/publish pipelines, restarts | Publish, restart, health probes | `git push` — the server polls and hot-reloads |
-| Machine-readable API | Separate API layer or content negotiation you build | Separate controller/endpoint per route | Mandatory dual contract: every page answers HTML **and** `?format=json` |
-| Reverse proxy | Usually required (TLS termination, static files) | Usually required | Optional — the mesh transport removes the need for open ports entirely |
-
-The practical consequences:
-
-- **No framework, no runtime.** A route is a Python script (`index.py`) or a native executable. Python and compiled binaries are already on the machine; nothing else is.
-- **Routing is the file layout.** If `dashboard.py` exists, `GET {prefix}dashboard` runs it. There is no route table to maintain and no rebuild to add a page.
-- **Deployment is a push.** Point the server at a git repository and every `git push` is a deploy: the server fetches and resets the working copy on an interval (10 seconds by default), no restart, no pipeline.
-- **Auth is configuration.** JWT validation — signature, issuer, audience, cookie or Bearer token — is a handful of `SERVER_JWT_*` keys, not code you write.
-- **The JSON contract is mandatory.** Sites built on this server serve every page twice: humans get HTML, machines get `?format=json`. Agents and scripts never need to scrape markup.
+> **The whole idea in one line:** one zero-dependency native binary serves Python and compiled handlers as web routes, deploys them by git push, enforces JWT auth in the server itself, and can expose the same scripts as MCP tools or tunnel them out through a hub — where the routing, the deployment, and the auth are the file layout, one flag, and one secret.
 
 ---
 
-## Getting started
+## What it is, and what it is not
 
-Run the binary with no arguments and it listens on port `8080` (default, settable with `SERVER_PORT` or `-p`), serving scripts from `./scripts` (default, settable with `SERVER_SCRIPT_DIR`):
+`scorpiox-server` is a small, self-contained HTTP server. It listens on a port, accepts requests, and for each request decides which script should answer it, runs that script as a child process, and streams the script's output back as the HTTP response. A handler can be:
 
-```
-scorpiox-server                     # listen on :8080, serve ./scripts
-scorpiox-server -p 3000             # listen on :3000
-scorpiox-server -e SERVER_PORT=9090 # override any config key on the command line
-scorpiox-server -h                  # built-in help, always matches the binary you have
-```
+- a **Python script** — `name.py`, run with the system `python3` interpreter; or
+- a **native executable** — `name` on Linux and macOS, `name.exe` on Windows.
 
-`-e KEY=VAL` overrides any configuration value for one run, which makes testing a setting as easy as retyping the command. `--bind <host>` (or `SERVER_HOST`) controls the bind address. All configuration keys read the same `scorpiox-env.txt` cascade described on the [configuration page](scorpiox-env.md) — server keys stack and override exactly like every other SCORPIOX CODE setting.
+Native handlers are checked first, then Python scripts. Because each handler is a process, a slow or crashed route never takes the server down with it, and one route's memory is not another's.
 
-### Routing: the file layout is the routing
-
-Given `SERVER_ROUTE_PREFIX`, the server maps requests to scripts like this:
-
-| Request | What runs |
-|---|---|
-| `GET {prefix}` | `index` or `index.py` — the default page |
-| `GET {prefix}dashboard` | `dashboard` or `dashboard.py` |
-| `POST {prefix}api/save` | `api/save` script, with the request body available in a temp file (`POST_BODY_FILE`) |
-| any unmatched path | `_fallback` or `_fallback.py`, if present (catch-all) |
-| `GET /favicon.ico` | the favicon, when `SERVER_FAVICON` is set (base64 data or a file path) |
-| `GET /api/ping` | health check |
-| `GET /api/otp?a=NAME&s=SECRET` | TOTP code generation |
-
-Script lookup searches the directories in `SERVER_SCRIPT_DIR` (a comma-separated list, first match wins; default `./scripts`) **in a fixed order: native executables first, then `.py`** — on Unix a `{name}` file with execute permission, on Windows `{name}.exe`. If two directories define the same script name, the first wins and the conflict is reported at startup, so you always know what is serving. Scripts always take precedence over static files; only when no script and no `_fallback` claims a `GET`/`HEAD` request does the static layer (below) get a look.
-
-`SERVER_ROUTE_PREFIX` defaults to `/api/platform/websites/`. Set it to `/` when the server is the site's own origin and you want clean URLs: `/dashboard`, `/api/save`, and so on. Query-string handling for scripts is selectable with `SERVER_QUERY_STRING`: `raw` (as sent, CGI-standard) or `decoded` (the legacy whole-string decode).
-
-### The dual contract: HTML plus `?format=json`
-
-Sites built on `scorpiox-server` have one non-negotiable convention, and it is the feature the traditional stacks never give you for free: **every page serves two representations.** The default response is HTML for humans; the same route answers `?format=json` with machine-readable JSON for scripts, automation, and AI agents. Build your scripts to honor that contract — render HTML normally, and when `format=json` is requested, return structured JSON instead. The payoff is that any page you deploy is also an API with zero extra work: no framework, no content-negotiation middleware, no second endpoint to keep in sync. An agent that wants your dashboard's data asks for `dashboard?format=json` and gets it.
-
-### Static files, streaming, and WebSocket relay
-
-Three optional layers extend the script model:
-
-- **Static files.** Set `SERVER_STATIC_ROOT=/path` and unmatched `GET`/`HEAD` requests are served as files from that root — CSS, images, downloads. `SERVER_STATIC_COOP_COEP=1` adds the COOP/COEP/CORP isolation headers (needed for things like SharedArrayBuffer); `SERVER_STATIC_RANGE=1` enables strong ETags, 304s, `If-Range`, and `Range` 206/416 partial responses; `SERVER_STATIC_CACHE=1` makes responses cacheable (hashed assets immutable, everything else no-cache) and implies the range support. The default is `no-store`.
-- **Streaming.** `SERVER_STREAM_SCRIPTS` names scripts (for example `_fallback`) whose responses are streamed as they are produced: no response size cap, only the idle timeout applies. Request bodies are streamed too — `SERVER_MAX_REQUEST_MB` (default 200) is the cap, and large or chunked uploads are spooled to a `POST_BODY_FILE` temp file rather than buffered. `SERVER_MAX_RESPONSE_MB` (default 200) caps buffered responses, and `SERVER_SCRIPT_TIMEOUT` (default 300 seconds) kills a script that goes silent.
-- **WebSockets.** A script listed in `SERVER_WS_SCRIPTS` may answer a WebSocket upgrade with an `X-Sx-Ws-Target: host:port` line, and the server relays the connection to that TCP target — enough to put a VNC or terminal service behind the same port.
-
-### Guarding the door: IP whitelist, trusted proxies, CORS, JWT
-
-Before any script runs, the server can filter by client identity:
-
-- `SERVER_IP_WHITELIST=1.2.3.4,10.0.0.0/8` restricts access to specific addresses and CIDR ranges (empty = allow all).
-- `SERVER_TRUSTED_PROXIES` lists the proxies allowed to supply `X-Forwarded-For`/`X-Real-IP`; set it to `none` to trust only the TCP peer address.
-- `SERVER_CORS_ORIGIN` sets the cross-origin policy (`*` by default; `none` blocks cross-origin requests; or a specific origin).
-
-Then comes **built-in JWT authentication**. Set `SERVER_JWT_SECRET` and the server validates HMAC-SHA256 tokens itself — before your script ever starts:
-
-| Key | What it does |
-|---|---|
-| `SERVER_JWT_SECRET` | The secret — an inline string, or a `/`-prefixed path to read it from a file. Empty disables validation entirely. |
-| `SERVER_JWT_ISSUER` / `SERVER_JWT_AUDIENCE` | Expected `iss` / `aud` claims; empty skips that check. |
-| `SERVER_JWT_COOKIE` | Cookie name to read the token from (browser clients). An `Authorization: Bearer` header is always checked first. |
-| `SERVER_JWT_CLAIMS` | Custom claim mappings, e.g. `permissions=X_USER_PERMISSIONS,role=X_USER_ROLE`. `sub` and `email` are always mapped to `X_USER_ID` / `X_USER_EMAIL` for your scripts. |
-| `SERVER_JWT_PROTECT` | Comma-separated route prefixes that require a valid token, e.g. `/admin,/dashboard`. Unauthenticated requests get a 401 or a redirect. |
-| `SERVER_JWT_PUBLIC` | Routes exempt from protection — whole path segments only, so `/assets` covers `/assets/x` but not `/assetsX`. A valid token on these routes is still exported to the script. |
-| `SERVER_JWT_LOGIN_URL` | For browser clients: an unauthenticated HTML request is 302-redirected here instead of getting a JSON 401. |
-
-The result is a site where protected pages, cookie-based browser logins, and bearer-token API access all work without a single line of auth code in your scripts — your script just reads `X_USER_ID` and `X_USER_EMAIL` (plus whatever claims you mapped) from its environment and renders accordingly.
+What it is **not**: it is not a reverse proxy, a load balancer, or a TLS terminator. It speaks plain HTTP and expects a TLS terminator to sit in front of it when a route crosses a network. It also does not ship a template language, ORM, or session store — those are the script's business. The server's job is routing, process execution, the request environment, and access control.
 
 ---
 
-## Deploying with git push
+## Routes: the file layout is the routing table
 
-Git deploy mode turns your repository into the deployment pipeline. Start the server with `-r`:
+A request path is mapped to a handler name under the route prefix. With the default prefix `/api/platform/websites/`:
 
-```
-scorpiox-server -r https://git.example.com/team/site.git            # track main (default branch)
-scorpiox-server -r https://git.example.com/team/site.git -b dev    # track another branch
-scorpiox-server -r https://git.example.com/team/site.git --poll 5  # check every 5 seconds (default 10)
-```
+| Request | Handler |
+|---------|---------|
+| `GET  {prefix}foo` | runs `foo` (native) or `foo.py` |
+| `POST {prefix}foo` | same handler, with the request body available |
+| `GET  {prefix}` | runs `index` or `index.py` (the default page) |
+| any unmatched path | runs `_fallback` or `_fallback.py`, if present |
+| `GET  /favicon.ico` | the configured favicon, if one is set |
+| `GET  /api/ping` | health check — returns `ok` |
+| `GET  /api/otp?a=NAME&s=SECRET` | generates a TOTP (JSON) |
+| `POST /mcp` | MCP tools endpoint, when MCP mode is on |
+| `GET  /ws/join`, `GET /mesh/nodes`, `/node/<id>/…` | the mesh hub, when running as a hub |
 
-The server clones the repository (depth 1) into a cache directory — `SERVER_GIT_CACHE_DIR` if set, otherwise the per-user cache (`~/.cache/scorpiox-server` on Linux, `%LOCALAPPDATA%\scorpiox-server` on Windows) — and then serves the working copy from it. On the poll interval it fetches and hard-resets to the tracked branch's latest commit. Deploying your site is therefore:
+The route prefix is `SERVER_ROUTE_PREFIX`, default `/api/platform/websites/`. Set it to `/` for clean site URLs at the domain root. **In git deploy mode the prefix defaults to `/`** unless you configure one explicitly, so a pushed site answers at its own root out of the box.
 
-```
-git push
-```
+Handler names may contain letters, digits, `-`, `_`, and `.`; a name containing `..` is refused as a traversal attempt. When several script directories are configured they are searched in order and the **first match wins**; if the same handler name exists in two directories the server prints a conflict warning at startup so you are never surprised about which one is live.
 
-That is the whole pipeline. No restart, no build step, no file-copy script. For private repositories, put the credential in `SERVER_GIT_PAT` (a personal access token, used to build an authenticated clone URL — keep it in your user-level config file, never in a project-committed one). `SERVER_GIT_POLL_INTERVAL` sets the poll period in seconds (default 10) and can be overridden per launch with `--poll`.
-
----
-
-## MCP mode: the same scripts as agent tools
-
-With `--mcp`, the scripts in the served folder *also* become Model Context Protocol tools over Streamable HTTP, so any MCP client — including other SCORPIOX CODE agents and the llama.cpp Web UI — can call them:
-
-```
-scorpiox-server --mcp -p 8888          # scripts served as HTTP routes AND as MCP tools
-scorpiox-server --mcp-only -p 8888     # MCP tools only; direct script routes disabled
-scorpiox-server -r <repo-url> --mcp    # git repo scripts as MCP tools
-scorpiox-server --mcp --name myserver  # custom MCP server name
-```
-
-Each script's filename becomes the tool name, and a script can self-describe by supporting `--schema`: line 1 is the tool description, following lines are `param_name:type:description:required|optional`. The MCP endpoint is `POST /mcp` (JSON-RPC 2.0); `MCP_TOOL_EXCLUDE` hides tools by glob pattern, and `MCP_AUTH_TOKEN` (secret or file path) requires a Bearer token on `/mcp`. Full OAuth 2.1 support (RFC 9728/8414 discovery, PKCE, client credentials) is configured with the `MCP_OAUTH_*` keys — see the [MCP page](mcp.md) for the complete server and client picture. This is the same server that puts your scripts on the web; MCP mode is just a second door into the same tools.
+The HTTP method itself is delivered to the handler in `REQUEST_METHOD`, so a script can branch on it. The documented site convention is GET for reads and POST for writes. An `OPTIONS` request is handed to a handler named `options` (or to `_fallback`) when one exists — useful for CORS preflight — and answered directly with `204 No Content` when none does. Every response carries permissive CORS headers, so a browser client on another origin can call the site without extra configuration.
 
 ---
 
-## Mesh and hub: sites behind NAT, without open ports
+## The HTML + JSON contract
 
-The last piece of the surface is the transport itself. `scorpiox-server` can run in two mesh roles:
+Every page a site serves should answer **two audiences through one URL**: a browser that wants HTML and a machine that wants structured data. The convention is a query parameter — add `?format=json` and the same route returns JSON instead of HTML.
 
-**Hub** — one public box aggregates worker sites:
+This is not a server switch; it is a design requirement of the sites you build on the server. Query parameters arrive at the handler as environment variables named after the key, so `?format=json` reaches the script as the variable `format` with the value `json`, and the script decides what to emit. That is what makes a route usable by a human in a browser and a model in a loop without a second endpoint or a second handler.
 
+The same pattern is used throughout SCORPIOX CODE's own web surfaces: the fleet dashboard and its API speak one dialect where every route accepts `?format=json`, so a browser and a bot can hit the identical URL. Treat it as mandatory for your own pages too — it costs one `if` in the handler and buys a machine-readable mode for free.
+
+Two mechanics make it work cleanly:
+
+- **Query parameters are exported as environment variables** named after the key (`?name=x` → `name=x`). Only safe names are exported: letters, digits, and underscores, not starting with a digit, containing at least one lowercase letter, and never a proxy variable or an existing variable. A request cannot use a query string to overwrite `PATH`, a proxy setting, or anything the operator set.
+- **The handler emits CGI-style headers** at the top of its output — `Status:`, `Content-Type:`, and any others (`Location`, `Set-Cookie`) — followed by a blank line and the body. If no `Content-Type` is given, the response is `text/html`.
+
+So a handler that serves a human page and a JSON API looks, in outline, like this:
+
+```python
+import os, json
+fmt = os.environ.get("format", "html")
+if fmt == "json":
+    print("Content-Type: application/json")
+    print()
+    print(json.dumps({"status": "ok"}))
+else:
+    print("Content-Type: text/html")
+    print()
+    print("<h1>Hello</h1>")
 ```
+
+---
+
+## What a handler receives
+
+A handler runs as a child process with the working directory set to its script directory, and with a deliberately narrow environment. That environment is where the request arrives.
+
+| Variable | Meaning |
+|----------|---------|
+| `REQUEST_METHOD` | `GET`, `POST`, and so on |
+| `QUERY_STRING` | the raw query string |
+| `PATH_INFO` | the request path |
+| `CONTENT_TYPE` | the request `Content-Type` |
+| `CONTENT_LENGTH` | the request body length, when known |
+| `HTTP_COOKIE` | the raw `Cookie` header |
+| `HTTP_AUTHORIZATION` | the raw `Authorization` header |
+| `HTTP_*` | every other request header, CGI-style (`X-Custom` → `HTTP_X_CUSTOM`) |
+| *`key=value`* | each safe query parameter, named after its key |
+| `POST_BODY_FILE` | path to a temp file holding a small POST body (see below) |
+| `SX_STREAMING` | `1` when the response is being streamed (see below) |
+
+**Request bodies.** A small POST body (under 512 KB) is written to a temporary file and passed as `POST_BODY_FILE`, so a handler reads it like any file and the body never sits in a shell. A large body — over 512 KB, or any chunked body — is streamed to the child's standard input in chunks and never buffered whole, so a big upload does not consume memory proportional to its size. On the streaming path there is no `POST_BODY_FILE`; the script reads standard input instead, and `SX_STREAMING=1` is set.
+
+**Responses.** The server reads the handler's standard output, parses the leading headers, and forwards them with the body. If the handler streams a response (an MCP tool call, a large answer, a server-sent event stream), the server relays it as it is produced. A handler that emits `Content-Type: text/event-stream` gets live server-sent events relayed to the browser with caching disabled — no polling, no buffering.
+
+**Timeouts.** A handler has an idle timeout — `SERVER_SCRIPT_TIMEOUT`, default **300 seconds** — measured as time with no output, not total runtime. A script that keeps producing output keeps running; one that goes quiet for the full window is reaped.
+
+---
+
+## Deploying from git
+
+The fastest way to ship a site is to let the server own a clone of your repository:
+
+```bash
+scorpiox-server -r https://git.example.com/team/site.git
+scorpiox-server -r https://git.example.com/team/site.git -b staging     # track a branch
+scorpiox-server -r https://git.example.com/team/site.git --poll 5        # poll every 5s
+```
+
+At startup the server clones the repository into its cache and serves the working tree. It then polls in the background: it asks the remote what the branch head is, compares that to the local head, and when they differ it fetches and hard-resets to the new commit. **Your deploy is a `git push`** — the server picks up the change on the next poll.
+
+| Key / flag | Default | Meaning |
+|------------|---------|---------|
+| `-r`, `--repo <url>` | *(off)* | Clone and serve from this repository |
+| `-b`, `--branch <name>` | `main` | Branch to track |
+| `--poll <seconds>` | `10` | Poll interval (`SERVER_GIT_POLL_INTERVAL`) |
+| `SERVER_GIT_PAT` | *(empty)* | Personal access token for private clones/fetches |
+| `SERVER_GIT_CACHE_DIR` | platform cache dir | Where the clone lives |
+
+When `SERVER_GIT_PAT` is set it is embedded into HTTPS clone and fetch URLs so private repositories work without an interactive credential prompt. If the token would appear in a log line it is masked. The cache directory defaults to `$XDG_CACHE_HOME/scorpiox-server`, then `~/.cache/scorpiox-server`, and finally a private per-user path under the system temp directory; the clone itself lands in `<cache>/<repo-name>`. Clones are shallow — depth 1 — which keeps startup fast; the poll loop brings you forward, not backward.
+
+Note the routing default in this mode: unless you set `SERVER_ROUTE_PREFIX` yourself, git deploy mode serves at `/`, so a repository whose top level holds `index.py`, `about.py`, and `style.css` answers as a normal website.
+
+---
+
+## Configuration reference
+
+Every setting below is a `KEY=VALUE` pair resolved through the standard SCORPIOX CODE configuration cascade — defaults, then a global file, then your user file, then the project file, then the active profile, then the OS environment. See [Configuration and Profiles](scorpiox-env.md) for how the tiers combine and which file to edit.
+
+### Server core
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `SERVER_PORT` | `8080` | Listening port. The `-p` flag overrides it. |
+| `SERVER_ROUTE_PREFIX` | `/api/platform/websites/` | Prefix stripped before a path becomes a handler name. Git deploy mode defaults to `/`. |
+| `SERVER_SCRIPT_DIR` | `./scripts` | Comma-separated handler directories, up to 16. First match wins. |
+| `SERVER_STATIC_ROOT` | *(off)* | Serve unmatched GET/HEAD paths as static files from here. Handlers always take priority. |
+| `SERVER_MAX_REQUEST_MB` | `200` | Largest request body accepted, streamed rather than buffered. |
+| `SERVER_MAX_RESPONSE_MB` | `200` | Largest buffered response body. |
+| `SERVER_SCRIPT_TIMEOUT` | `300` | Handler idle timeout, in seconds with no output. |
+| `SERVER_STREAM_SCRIPTS` | *(off)* | Comma-separated handler names whose responses are streamed with no size cap (idle timeout only). Unix only. |
+| `SERVER_IP_WHITELIST` | *(off)* | Comma-separated IPs and CIDR ranges. Empty allows every client. |
+| `SERVER_FAVICON` | *(off)* | A base64 favicon or a path to an image file, served at `/favicon.ico`. |
+
+The server binds all interfaces and handles requests with a forked child per request on Linux and macOS, and a thread per request on Windows. The whitelist, when set, is checked against the first client address it can find — `X-Forwarded-For` first, then `X-Real-IP`, then the socket peer — so it works correctly behind a proxy that sets either header; once a header is present its address is authoritative, so a client cannot bypass the list by also connecting from a trusted peer. An entry is a plain address (`203.0.113.7`) or a range (`10.0.0.0/8`). A blocked request gets `403 Forbidden`.
+
+Static serving, when `SERVER_STATIC_ROOT` is set, resolves directories to `index.html`, rejects any path containing `..` or resolving outside the root (including through a symlink), and sets `Cache-Control: no-store` so a git-pushed site never serves a stale asset. Handlers always win over static files, so turning this on cannot shadow an existing route.
+
+### Git deploy
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `SERVER_GIT_CACHE_DIR` | platform cache dir | Directory holding the clone. |
+| `SERVER_GIT_POLL_INTERVAL` | `10` | Poll interval in seconds. |
+| `SERVER_GIT_PAT` | *(empty)* | Token embedded into HTTPS clone and fetch URLs. |
+
+### Authentication
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `SERVER_JWT_SECRET` | *(empty)* | HMAC-SHA256 secret. A leading `/` or `./` is treated as a file path; anything else is an inline secret. Empty disables server-side JWT validation. |
+| `SERVER_JWT_ISSUER` | *(empty)* | Expected `iss` claim. Empty skips the check. |
+| `SERVER_JWT_AUDIENCE` | *(empty)* | Expected `aud` claim. Empty skips the check. |
+| `SERVER_JWT_COOKIE` | *(empty)* | Cookie name to read a token from, after the `Authorization` header. Empty means header-only. |
+| `SERVER_JWT_CLAIMS` | *(empty)* | Extra `claim=ENV_VAR` mappings, comma-separated. |
+| `SERVER_JWT_PROTECT` | *(empty)* | Comma-separated route prefixes that require a valid token. Empty means no enforcement. |
+| `SERVER_JWT_PUBLIC` | *(empty)* | Comma-separated prefixes exempt from `SERVER_JWT_PROTECT`. Matches whole path segments. |
+| `SERVER_JWT_LOGIN_URL` | *(empty)* | Where a browser hitting a protected route is redirected when unauthenticated. |
+
+### MCP server mode
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `MCP_SERVER_NAME` | `scorpiox-server` | Name advertised in the MCP handshake. The `--name` flag overrides it. |
+| `MCP_TOOL_EXCLUDE` | *(empty)* | Comma-separated glob patterns for handlers that must not become MCP tools. |
+| `SERVER_SCRIPT_TIMEOUT` | `300` | Also the idle timeout for one tool call. |
+| `SERVER_MAX_RESPONSE_MB` | `200` | Also caps captured tool output. |
+
+### Mesh and hub
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `SERVER_MESH_HUB` | `0` | Run as a mesh hub (equivalent to `--hub`). |
+| `SERVER_MESH_CONNECT` | *(empty)* | Worker hub URL to dial (equivalent to `--connect`). |
+| `SERVER_MESH_ID` | hostname | Node id advertised to the hub. |
+| `SERVER_MESH_KEY` | *(empty)* | Pre-shared mesh key for a self-hosted hub. |
+| `SERVER_MESH_TOKEN` | *(empty)* | Scorpio+ JWT for the worker. |
+| `SERVER_MESH_CA_FILE` | *(system store)* | CA bundle for `wss://` hub URLs. |
+| `SERVER_MESH_INSECURE` | `0` | Skip TLS certificate verification (equivalent to `--insecure`). |
+| `SERVER_MESH_TIMEOUT` | `300` | Tunnel request timeout, in seconds. |
+
+### Command-line reference
+
+| Flag | Effect |
+|------|--------|
+| `-h`, `--help` | Print the built-in help. |
+| `-p <port>` | Listen on this port. |
+| `-e KEY=VALUE` | Override any configuration key for this run (repeatable). |
+| `-r`, `--repo <url>` | Enable git deploy mode. |
+| `-b`, `--branch <name>` | Track this branch (default `main`). |
+| `--poll <seconds>` | Git poll interval. |
+| `--mcp` | Serve handlers as MCP tools over HTTP. |
+| `--name <name>` | MCP server name. |
+| `--hub` | Run as a mesh hub. |
+| `--connect`, `--join <url>` | Run as a mesh worker dialing this hub. |
+| `--id <node-id>` | Mesh node id. |
+| `--key <psk>` | Pre-shared mesh key. |
+| `--token <sx_token>` | Scorpio+ JWT for the worker. |
+| `--insecure` | Skip TLS verification for a `wss://` hub. |
+
+A value that contains exactly two dots is treated as a JWT; anything else passed as `--token` is routed to the mesh key slot with a warning, so a mistyped pre-shared key never silently becomes a token. When no token is given explicitly, the worker falls back to `SX_TOKEN`, then to the stored SCORPIO+ credential at `~/.scorpiox/auth.json`.
+
+---
+
+## JWT authentication in the server
+
+Set `SERVER_JWT_SECRET` and the server validates a signed JWT on each request, before any handler runs. Validation is HMAC-SHA256, the algorithm a browser login and a SCORPIO+ token both use. The secret is either an inline string or a path to a file — a file is read once at startup and trailing whitespace is stripped, which is the right shape for a secret mounted as a file in a container.
+
+The token is read from the `Authorization: Bearer` header first, and from a cookie named by `SERVER_JWT_COOKIE` when configured. Issuer and audience checks run only when you set them; leaving `SERVER_JWT_ISSUER` or `SERVER_JWT_AUDIENCE` empty deliberately accepts any issuer or audience.
+
+**What a handler learns about the caller.** A validated token becomes environment variables, so a handler never parses a token itself:
+
+| Variable | Source |
+|----------|--------|
+| `X_AUTHENTICATED` | `1` when a valid token was presented, `0` otherwise |
+| `X_USER_ID` | the `sub` claim (falling back to `nameid`) |
+| `X_USER_EMAIL` | the `email` claim |
+| `X_JWT_RAW` | the full decoded payload as JSON |
+| *custom* | every claim named in `SERVER_JWT_CLAIMS` |
+
+`SERVER_JWT_CLAIMS` maps claim names to variable names — `permissions=X_USER_PERMISSIONS,role=X_USER_ROLE,name=X_USER_NAME` — and array claims are joined with commas, so `["admin","git"]` arrives as `admin,git`. A handler can branch on that without a second lookup.
+
+**Enforcement.** `SERVER_JWT_PROTECT` lists route prefixes that require a valid token (`/admin,/api/private,/dashboard`). `SERVER_JWT_PUBLIC` exempts prefixes from that requirement, matching whole path segments — `/assets` covers `/assets` and `/assets/x` but not `/assetsX` — so you can protect `/` while still serving static assets and a health check. A request to a protected route without a valid token gets JSON `{"error":"unauthorized"}` with status 401; if the client sent `Accept: text/html` and you set `SERVER_JWT_LOGIN_URL`, it gets a 302 redirect there instead. A *valid* token on a public route is still validated and still exported to the handler — it just is not required.
+
+Enforcement is off by default. With no `SERVER_JWT_PROTECT`, the server validates and exports identity but lets every request through, and each script decides what to do about it.
+
+---
+
+## MCP mode: your scripts as tools
+
+Add `--mcp` and the server also answers MCP JSON-RPC 2.0 on `POST /mcp`, exposing the handlers in its directories as tools:
+
+```bash
+scorpiox-server --mcp -p 8888                 # serve this folder's scripts as tools
+scorpiox-server -r https://git.example.com/ops.git --mcp   # serve a repo's scripts as tools
+scorpiox-server --mcp --name ops-server       # custom advertised name
+```
+
+Each handler becomes a tool named after its file. A handler can describe itself by answering a `--schema` probe: the first line is the tool description, and each following line declares a parameter as `name:type:description:required|optional`. At startup the server probes each handler with a short timeout, registers the ones that answer, and prints the resulting tool list, then serves MCP traffic:
+
+- `initialize` replies with protocol version `2024-11-05`, a tools capability, and the advertised name (`MCP_SERVER_NAME`, or `--name`, default `scorpiox-server`).
+- `tools/list` returns every registered tool with its input schema.
+- `tools/call` runs the handler, passes the call arguments as JSON on standard input, captures standard output, and returns it as text content — with the error flag set when the handler exits non-zero.
+- An unknown method gets a proper JSON-RPC error rather than a hang.
+
+Tool names are restricted to letters, digits, `-`, and `_`, names beginning with `_` are skipped (so `_fallback` is never advertised), and `MCP_TOOL_EXCLUDE` takes comma-separated globs — `helper-*,setup,*.bak` — so auxiliary scripts never leak into a model's tool list.
+
+Because a tool call runs a handler with the server's privileges and the endpoint answers whatever client can reach the port, treat MCP mode as production surface. Keep `SERVER_IP_WHITELIST` on, put a TLS terminator in front if it crosses a network, and exclude anything that is not meant to be called. This is the server side of SCORPIOX CODE's native MCP support; see [Native MCP 2.0 and OAuth 2.1](mcp.md) for the client side and the full comparison.
+
+---
+
+## The mesh: serving a machine behind NAT
+
+A **hub** accepts outbound connections from **workers** and routes requests to them, so a worker needs no inbound port and no public address. This is the transport SCORPIOX BOT uses for fleet nodes behind NAT, and the same idea works for any site.
+
+Run a hub:
+
+```bash
 scorpiox-server --hub -p 8080
 ```
 
-The hub exposes `/ws/join` (workers dial in), `/mesh/nodes` (registry), and `/node/<id>/...` (request routing into workers). Set `SERVER_JWT_SECRET` on a hub to enable Scorpio+ tenant isolation: those endpoints then require a valid JWT, and every node ID is bound to the token subject that first registered it. `SERVER_MESH_NAME` sets the display name a node announces.
+Run a worker that dials it:
 
-**Worker** — a site that opens no inbound port at all:
-
+```bash
+scorpiox-server --connect wss://hub.example.com/ws/join --id branch-office
+scorpiox-server --join ws://hub.local:8080/ws/join --id lab-2 --key <psk>
 ```
-scorpiox-server --connect wss://hub.example.com/ws/join --id mynode
-```
 
-The worker dials *out* to the hub over `wss://` (TLS verified against the system CA store, or via `SERVER_MESH_CA_FILE`; `--insecure` / `SERVER_MESH_INSECURE=1` to skip verification) and the hub reverse-tunnels requests to it. Authentication to the hub is either a Scorpio+ JWT — `--token`, `SERVER_MESH_TOKEN`, the `SX_TOKEN` environment variable, or `~/.scorpiox/auth.json` — or a pre-shared key with `--key` / `SERVER_MESH_KEY` for self-hosted hubs. `--id` names the node (default: hostname); `SERVER_MESH_TIMEOUT` (default 300 seconds) caps tunnel request time.
+A worker connects out through a WebSocket reverse tunnel and reports itself to the hub under its node id (the hostname by default). The hub then exposes three ingress surfaces:
 
-Every mesh key has a config-file equivalent (`SERVER_MESH_HUB=1`, `SERVER_MESH_CONNECT=...`, and so on), so a site can be brought up by editing config alone. Note that the hub itself speaks plaintext — put a TLS terminator such as Caddy in front of it — and that worker URL schemes decide encryption: `wss://`/`https://` are TLS, `ws://`/`http://` are plaintext.
+| Surface | Purpose |
+|---------|---------|
+| `GET /ws/join?id=<id>&token=<token>` | worker handshake |
+| `GET /mesh/nodes` | JSON registry of live nodes |
+| `/node/<id>/<path>` | route a request to that node's own handlers |
 
-For an operator, this means the traditional reverse-proxy-plus-firewall-punching step disappears: a site can be published from a laptop, a container, or a box behind CGNAT by starting one process that dials the hub, while a hub box — or the hosted mesh — fronts it.
+Authentication on a hub is chosen automatically from its configuration, and can be combined:
+
+- **SCORPIO+** — set `SERVER_JWT_SECRET` and `/ws/join`, `/mesh/nodes`, and `/node/<id>/` all require a valid signed token. Node ids are bound to the `sub` of the token that first claimed them, and one tenant cannot see or reach another's nodes; cross-tenant access is refused. This is the multi-tenant mode.
+- **Pre-shared key** — `--key` or `SERVER_MESH_KEY` gates `/ws/join` (and nothing else), which is the right shape for a self-hosted, single-tenant hub.
+- **Open** — neither is set; everything is reachable. Fine on a trusted LAN, wrong on the internet.
+
+The hub strips any client-supplied `X-Mesh-*` header and injects its own `X-Mesh-Node`, `X-Mesh-User`, and `X-Mesh-Email` before handing the request to the node, so a handler sees trustworthy mesh identity as `HTTP_X_MESH_*`. Errors are consistent JSON with a status you can act on — `400` for a missing id, `401` unauthorized, `403` wrong key or forbidden node, `409` a node id owned by someone else, `502` a node offline, `504` a tunnel timeout.
+
+A worker reconnects on its own with exponential backoff up to 30 seconds; an authentication failure jumps straight to the maximum delay, because retrying fast cannot fix a bad credential. The hub handles each tunnelled request on its own thread, so a long-lived stream on one node never blocks the registry or another node's traffic. Worker URLs may be `ws://`/`http://` for plaintext or `wss://`/`https://` for TLS, with `SERVER_MESH_CA_FILE` supplying a custom CA bundle and `--insecure` disabling verification for a test hub. The hub itself speaks plaintext — put a TLS terminator such as Caddy in front of it.
 
 ---
 
-## Quick recipes
+## How it compares to the mainstream servers
 
-**Serve a site from a folder.** `SERVER_SCRIPT_DIR=/var/www/mysite`, `SERVER_ROUTE_PREFIX=/`, then `scorpiox-server`. Every script is now a URL.
+The stacks an operator would otherwise reach for are all capable, and all ask you to assemble a deployment around them. Here is the honest shape of the difference.
 
-**Deploy by pushing.** `scorpiox-server -r https://git.example.com/team/site.git --poll 5` — push to deploy, no pipeline.
+| | What it is | Runtime you install | Where routing lives | How you deploy | Built-in auth | Machine-readable output |
+|--|-----------|--------------------|--------------------|----------------|---------------|-----------------------|
+| **IIS** | Windows web server | IIS role and its feature modules | `web.config` and handler mappings | MSDeploy, file copy, or a pipeline | Windows auth / forms modules, separate config | Application's job |
+| **Apache httpd** | Cross-platform web server | Apache plus modules (and mod_wsgi/mod_proxy to reach an app) | `.htaccess` and `httpd.conf` | File copy and reload | `mod_auth*` modules | Application's job |
+| **nginx** | Edge server and reverse proxy | nginx, often plus an app server behind it | `nginx.conf` location blocks | File copy and reload | `auth_request` / external | Application's job |
+| **ASP.NET Core Kestrel** | Application web server | .NET runtime and SDK tooling | Attribute/endpoint routing in compiled C# | `dotnet publish` and a service | ASP.NET authentication middleware | You write the JSON endpoints |
+| **`scorpiox-server`** | Handler server | Nothing beyond the binary (and `python3` for Python handlers) | The file layout, one directory per route | `git push`, then poll | JWT enforced in the server | Contract on every page via `?format=json` |
 
-**Protect an admin area.** `SERVER_JWT_PROTECT=/admin`, `SERVER_JWT_COOKIE=sx_token`, `SERVER_JWT_LOGIN_URL=/login`, and `SERVER_JWT_PUBLIC=/assets` so static files stay reachable.
+Read the table as an operator, not a marketer:
 
-**Publish without opening ports.** `scorpiox-server --connect wss://hub.example.com/ws/join --id web1 --token <token>` on the site box; the hub reverse-tunnels traffic in.
+- **Every stack above can serve a site.** The difference is what you must install and wire before the first route answers. IIS and Apache want modules and configuration languages; nginx usually wants an application server behind it; Kestrel wants a .NET runtime and toolchain. `scorpiox-server` wants a port and a folder.
+- **Routing is the sharpest contrast.** In the mainstream stacks the routing table is configuration you maintain separately from the code. Here each route is a file, so adding a page is adding a file and deploying is pushing — nothing to keep in sync, no mapping to drift.
+- **Deployment is the second sharpest.** A push-and-poll deploy removes the copy-and-reload step, the build step for native handlers, and the pipeline glue in between. You edit, you commit, you push, and the route is live within one poll interval.
+- **Auth and the JSON contract are built in, not bolted on.** JWT validation, claim-to-variable export, and route protection live in the server; and the HTML-plus-JSON convention is a stated requirement of your pages rather than a second API you build beside them. Neither is a plugin you select and configure.
 
-**Expose scripts to agents.** Add `--mcp` and point MCP clients at `http://host:port/mcp`.
+If you need upstream load balancing, HTTP/2 edge termination, or a mature module ecosystem, keep nginx or IIS at the edge and let `scorpiox-server` handle the application routes behind it. If you want a single native binary where the route is the file and the deploy is a push, that is exactly what this is.
 
-**Make a page an API.** Keep the HTML renderer, honor `?format=json`, and every page you deploy gains a machine-readable twin for free.
+---
 
-See the [configuration page](scorpiox-env.md) for how these keys stack and override, and the [MCP page](mcp.md) for the client side and the full OAuth story.
+## Gotchas
+
+- **The prefix surprises people in both directions.** The default `/api/platform/websites/` is not what a public site wants; set `SERVER_ROUTE_PREFIX=/` for root URLs. In git deploy mode the default already flips to `/`, but an explicit prefix in your config wins.
+- **Handlers always beat static files.** If a static asset and a handler share a name, the handler is what answers. Keep static assets under paths no handler claims.
+- **A handler responds on any method it receives.** The method arrives in `REQUEST_METHOD`; the documented convention is GET and POST, but do not assume the server rejects other verbs for you — validate in the script if it matters.
+- **Empty versus absent, again.** A key set to an empty value in a higher configuration tier still shadows a lower tier; an empty OS environment variable is ignored. See the configuration guide for the exact rule.
+- **`SERVER_STREAM_SCRIPTS` is Unix only.** On Windows it is ignored with a warning, and large responses are still bounded by `SERVER_MAX_RESPONSE_MB`.
+- **A streamed response has no size cap but an idle timeout.** It is bounded by `SERVER_SCRIPT_TIMEOUT` (no output), not by the response limit. A quiet stream is reaped.
+- **JWT enforcement is opt-in.** Setting a secret alone validates and exports identity but blocks nothing. You must also set `SERVER_JWT_PROTECT` to close routes.
+- **The mesh hub is plaintext.** Terminate TLS in front of it. Use `wss://` for the worker-to-hub hop and `SERVER_MESH_CA_FILE` for a private CA.
+- **MCP mode executes scripts.** A tool call runs a handler with the server's privileges; whitelist the IPs, exclude auxiliaries, and do not expose `/mcp` to the open internet.
+
+---
+
+## Related
+
+- [Configuration and Profiles](scorpiox-env.md) — the cascade every `SERVER_*` key resolves through, and where to put each one.
+- [Remote Agent Control & Fleet Management with SCORPIOX BOT](scorpiox-bot.md) — the fleet built on this server and its mesh, with the same `?format=json` dialect.
+- [Native MCP 2.0 and OAuth 2.1](mcp.md) — the MCP client side, the `--mcp` server mode, and the head-to-head harness comparison.
+- [Privacy Policy and Data Architecture](privacy.md) — how the self-hosted, zero-collection deployment of these surfaces is structured.

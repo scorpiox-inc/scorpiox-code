@@ -1,83 +1,169 @@
 # Scheduled Callbacks and Autonomous Agent Loops
 
-An agent normally waits for you. You type, it replies, it waits again. But some tasks do not fit that rhythm: a build that takes forty minutes, a deploy you want checked every five, a queue you want polled until it drains. Forcing a human to keep typing "any update yet?" turns the agent into a chat widget with extra steps.
+SCORPIOX CODE can run **autonomously**. A *scheduled callback* is a timer the agent sets for itself: after a delay, SCORPIOX CODE drops a message back into the conversation and re-awakens the agent loop **without any user typing**. That is what powers auto-pilot loops, status polling, retries, and long-running background work.
 
-SCORPIOX CODE solves this with **scheduled callbacks**: timers that send a message back into the conversation after a delay. When a timer fires, its message re-enters the conversation exactly as if you had typed it — which re-awakens the agent loop and gets it working again, with no user intervention.
+You manage callbacks in two places:
 
-Docs for SCORPIOX CODE @ `656a040`.
+- **The agent**, through the built-in `SetCallback` tool (it schedules, lists, and cancels timers on its own).
+- **You**, through the `/callbacks` slash command and its popup window (view, pause, resume, or hide the active timers).
 
-> **The whole idea in one line:** the agent sets a timer with the `SetCallback` tool; when the timer fires, a pre-written message is injected into the session as a user message, waking the agent up to do the next step — or to check in with you.
-
----
-
-## Why callbacks matter
-
-Autonomous work needs three things: a way to wait, a way to wake up, and a way to survive across that wait. Callbacks provide all three:
-
-- **Auto-pilot chains.** The agent finishes step one, schedules a callback ("continue with step two"), and goes idle. The timer wakes it, and it continues without you watching the clock.
-- **Polling.** Waiting for a CI run, a log file, or a queue to drain? Schedule a callback for 60 seconds from now that says "check the build status again." Each firing re-checks, until the answer arrives or the repeat count runs out.
-- **Long-running work.** A task that legitimately takes longer than one turn should not hold the conversation open. The agent schedules a callback for the expected duration and reports back when it fires.
-
-Because the timer fires as a user message, every callback the agent sets is visible in the transcript: you always see what woke it up and why.
+Docs for SCORPIOX CODE @ `b978da9`.
 
 ---
 
-## The SetCallback tool
+## What a callback actually does
 
-The agent manages timers through the built-in `SetCallback` tool. You do not need to call it yourself — ask the agent to "check back in five minutes" or "watch the deploy and tell me when it settles" — but knowing the three actions helps you steer it.
+Think of it as a self-triggering reminder. When a timer fires, SCORPIOX CODE injects the callback's `message` **as if you had typed it** and starts a fresh agent run from that point. Because the agent decides when and what to schedule, it can chain steps together indefinitely — do a unit of work, schedule a check-in 30 s later, do the next unit of work, and so on.
 
-### Actions
+| Property | Value |
+|----------|-------|
+| **Max concurrent timers** | 8 (slots 0–7). Trying to schedule a ninth returns an error. |
+| **Delay range** | 1–3600 seconds per fire. |
+| **Message size** | Up to 2048 characters per callback. |
+| **Repeat count** | Number of times the timer fires before it auto-cancels. Default **20**. Use **-1** to run forever. |
+| **Re-schedule behavior** | After each fire the timer re-arms itself with the same delay, so it fires on a steady cadence. |
+| **When it can fire** | Only while the agent is **idle** (not mid-run) and callbacks are **not paused**. |
 
-| Action | What it does |
-|--------|--------------|
-| `set` | Schedules a new timer (or reuses a free slot). |
-| `list` | Shows every active timer: its slot ID, the message it will send, time remaining, and repeats left. |
-| `cancel` | Cancels one timer by callback ID — or all timers at once if no ID is given. |
+> **One fire at a time.** The main loop processes at most one callback per frame, so multiple timers never collide in a single tick.
 
-### The parameters of `set`
-
-| Parameter | Meaning |
-|-----------|---------|
-| `delay_seconds` | How long to wait before the message fires. Bounds are configurable via `CALLBACK_DELAY_MIN` / `CALLBACK_DELAY_MAX` (defaults: 1 second to 24 hours). |
-| `message` | The text injected into the conversation when the timer fires. It arrives as a user message, so write it as an instruction to the agent ("poll the build status") or as a check-in to you ("the nightly run finished"). |
-| `repeat_count` | How many times the timer fires before it retires itself. The default is 20; `-1` means infinite, and each firing re-schedules with the same delay. This is what turns a one-shot reminder into a poller. |
-
-A few practical details:
-
-- **Eight timer slots** are available at once, so the agent can run several independent polls or check-ins side by side.
-- **Repeats are cheap.** An infinite callback simply re-arms itself after each fire, so a 300-second infinite callback is a five-minute heartbeat that costs nothing to maintain.
-- **Cancelling is exact.** Cancel by callback ID to retire one poller and leave the others running; cancel all to reset the schedule completely.
-- **Timers are absolute, not relative.** Each slot records a wall-clock fire time, so a repeating callback keeps its original cadence and a restarted session can reason about what is still owed.
-
-### What a scheduled callback looks like in practice
-
-You might say: *"Watch the release pipeline and tell me when it goes green, check every two minutes."* The agent then sets an infinite (or long) callback with a two-minute delay whose message is "check the pipeline status now." Every two minutes that message arrives, the agent checks, stays silent if there is nothing to report, and speaks up the moment the pipeline turns green — or when you cancel it.
+> **Timers never fire "late and instantly."** If a timer's deadline passes while the agent is still busy, it is re-based to fire one full delay after the agent finishes — a 30 s timer set mid-run will not burst-fire the instant you go idle.
 
 ---
 
-## The /callbacks command
+## The `SetCallback` tool
 
-To see what is ticking, type:
+This is the tool the agent itself uses. It is **enabled by default**. All three actions share one parameter, `action`.
 
-```
-/callbacks
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `action` | string | yes | `set`, `list`, or `cancel`. |
+| `message` | string | for `set` | The text injected back into the conversation when the timer fires. |
+| `delay_seconds` | integer | for `set` | Seconds to wait before firing. Must be 1–3600. |
+| `repeat_count` | integer | no | Fires before auto-cancel. Default **20**; use **-1** for infinite. |
+| `callback_id` | integer | for `cancel` | Slot to cancel. **Omit to cancel all.** |
+
+### `set` — schedule a timer
+
+```json
+{
+  "action": "set",
+  "message": "Poll the deploy job; report when it finishes or fails.",
+  "delay_seconds": 30,
+  "repeat_count": 40
+}
 ```
 
-This opens the **active callbacks popup**: a list of every scheduled timer with its slot ID, the message it will deliver, time remaining, and repeats left. From the popup you can:
+On success the tool reports, for example:
 
-- **Verify the agent's plan.** If the agent scheduled a poll you did not expect, you can see it and cancel it before it fires.
-- **Cancel a specific timer** by selecting it, or clear everything at once.
-- **Confirm nothing is left running.** When autonomous work finishes, a quick `/callbacks` tells you the schedule is empty.
+```
+Callback scheduled: fires every 30s, repeats 40 times.
+```
 
-The popup is available in the interactive terminal UI; remote clients (such as SCORPIOX BOT) manage the same timers through their own interfaces, because the schedule is stored per-session and shared by all clients.
+With `repeat_count: -1` it reads:
+
+```
+Callback scheduled: fires every 30s, repeats infinitely.
+```
+
+If all 8 slots are already in use you get `Error: all callback slots full (max 8)` — cancel something first (see below), then retry.
+
+### `list` — inspect active timers
+
+```json
+{ "action": "list" }
+```
+
+Returns a summary of every active slot — its index, a message preview, time until the next fire, and repeats remaining:
+
+```
+Active callbacks (2/8):
+  [0] "Poll the deploy job; report when it finishes or fails." - fires in 0m12s (38 left)
+  [3] "Check disk usage on /tmp" - fires in 1m00s (infinite)
+```
+
+If nothing is active it returns `No active callbacks.`
+
+### `cancel` — stop timers
+
+Cancel a single slot by its id:
+
+```json
+{ "action": "cancel", "callback_id": 0 }
+```
+
+```
+Cancelled callback slot 0: "Poll the deploy job; report when it finishes or fails."
+```
+
+Or **cancel everything** by omitting `callback_id`:
+
+```json
+{ "action": "cancel" }
+```
+
+```
+Cancelled 2 callbacks.
+```
 
 ---
 
-## Callbacks and long sessions
+## The `/callbacks` slash command
 
-Two habits make callbacks dependable:
+`/callbacks` is **your** control surface — a quick way to see and manage timers without asking the agent.
 
-1. **Prefer repeating timers for waiting.** A single "wake me in 600 seconds" callback dies after one shot. A repeating one keeps the heartbeat alive until the condition you are waiting for is met — and you can stop it any time with `/callbacks`.
-2. **Cancel when done.** When a monitored task completes, cancel the poller (by ID, if several are running). An idle infinite callback keeps injecting its message and keeps the agent waking up for nothing.
+| Command | What it does |
+|---------|--------------|
+| `/callbacks` | Toggle the popup open/closed. |
+| `/callbacks on` | Show the popup. |
+| `/callbacks off` | Hide the popup. |
+| `/callbacks pause` | Freeze all timers (they keep counting down but do **not** fire). |
+| `/callbacks resume` | Unfreeze and re-base every active timer so none fire instantly. |
 
-Used this way, callbacks turn SCORPIOX CODE from a chat loop into an agent that can genuinely run for hours: it sets its own alarms, does the next thing, checks again, and only speaks when you need to hear from it.
+### The popup window
+
+The popup is a **draggable** overlay (drag its title bar to move it). It shows one line per active timer:
+
+```
+ Callbacks (2 active)
+ [0] "Poll the deploy job..."  0m12s (38)
+ [3] "Check disk usage on /tmp" 1m00s (inf)
+```
+
+Each line shows the slot index, a truncated message preview, **time until the next fire**, and the **repeats remaining** (`inf` when infinite). When you pause with `/callbacks pause`, the title changes to:
+
+```
+ Callbacks (2 active) PAUSED
+```
+
+> **Pausing is not cancelling.** `pause`/`resume` freeze the firing clock; `cancel` (via the tool) actually removes a timer. You can pause a batch, look around, and resume with the full schedule intact.
+
+The status bar also keeps a small live indicator showing how many callbacks are active and when the next one is due, so you can glance at it without opening the popup.
+
+---
+
+## A typical autonomous loop
+
+Here is the shape of a self-running job, as the agent would drive it:
+
+1. **Kick off the work** and immediately call `SetCallback` with `action: "set"` to schedule its own follow-up.
+2. **Go idle.** The timer counts down; SCORPIOX CODE waits without user input.
+3. **Timer fires.** The `message` is injected as a new turn and the agent wakes up, does the next unit of work, and schedules the *next* timer.
+4. **Stop when done** — either by calling `SetCallback` with `action: "cancel"` (or by letting `repeat_count` run out), or by you pressing `/callbacks off` / `pause` from the command line.
+
+This is how SCORPIOX CODE polls a job, retries a flaky step, or babysits a long-running build with no human in the loop.
+
+---
+
+## Gotchas
+
+- **8 is a hard limit.** A ninth `set` fails with `Error: all callback slots full (max 8)`. For very high-frequency work, use fewer, longer-lived timers rather than many overlapping ones.
+
+- **Delay is capped at 3600 s (1 hour).** For longer waits, fire a short timer and have the agent re-schedule the next hop — this also lets it inspect state between hops.
+
+- **`repeat_count` is "fires remaining," not "seconds."** Default is 20. A value of `-1` means forever; when the count reaches 0 the slot deactivates itself.
+
+- **Timers only fire while idle.** A timer set during an active run is held (and re-based) until the agent finishes, so it never fires in the middle of another turn.
+
+- **State lives only for the session.** Paused, fired, and active state all live for the lifetime of the running session — restarting SCORPIOX CODE clears the timer table.
+
+- **The message is what wakes the agent.** Make the `message` self-contained (what to do, what to check, how to stop), because the agent acts on it exactly as if a human had typed it.
