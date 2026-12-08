@@ -70,6 +70,7 @@ Direct links to every guide shipped in `docs/`.
 | [docs/skills-system.md](docs/skills-system.md) | Dynamic on-demand skills cascade |
 | [docs/hooks-system.md](docs/hooks-system.md) | Folder-based lifecycle event hooks |
 | [docs/mcp.md](docs/mcp.md) | Native Model Context Protocol client |
+| [docs/mcp-host-connector.md](docs/mcp-host-connector.md) | Host-Bash MCP connector |
 | [docs/keepalive.md](docs/keepalive.md) | Draggable live popup and cache warming |
 | [docs/file-editing.md](docs/file-editing.md) | Deterministic line-based file editing |
 | [docs/data-privacy.md](docs/data-privacy.md) | Zero telemetry, zero external tracking |
