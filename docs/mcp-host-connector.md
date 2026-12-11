@@ -2,7 +2,7 @@
 
 Expose any Linux, macOS, or Windows machine as a private OAuth 2.1 MCP host with one command — zero inbound ports, 13 pure-C host tools, scoped collaborator grants, and live session streaming.
 
-Docs for SCORPIOX CODE @ `358b0c5`.
+Docs for SCORPIOX CODE @ `4508851`.
 
 > **The whole idea in one line:** one zero-dependency native binary opens an outbound Mesh tunnel (or local LAN HTTPS / stdio), authenticates Gemini, Claude, ChatGPT, and CLI MCP clients with OAuth 2.1, and exposes 13 pure-C shell, background-job, file, search, vision, and live-streaming tools with fail-closed security.
 
